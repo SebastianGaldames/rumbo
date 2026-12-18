@@ -15,6 +15,7 @@
 //! | view N | `pr-view-N.json` | `mr-view-N.json` |
 //! | diff N | `pr-diff-N.diff` | `mr-diff-N.diff` |
 //! | commits of N | (in the view) | `mr-commits-N.json` |
+//! | account lists | `api-user-repos.json`, `api-user-orgs.json`, `api-orgs-NAME-repos.json` | |
 //!
 //! A missing auth file means "not logged in". Creating appends the
 //! arguments to `created.log` and answers with a new address (or fails with
@@ -172,6 +173,12 @@ fn fake(dir: &Path, kind: Kind, repo: &Path, args: &[String]) -> Result<Output, 
         },
         [i, "diff", ..] if *i == item => {
             ok(read(&format!("{prefix}-diff-{number}.diff")).unwrap_or_default())
+        }
+        // The GitHub account lists: `api-user-repos.json` for
+        // `gh api --paginate user/repos?...` (the query is left out).
+        ["api", "--paginate", path, ..] if kind == Kind::GitHub => {
+            let name = path.split('?').next().unwrap_or_default().replace('/', "-");
+            ok(read(&format!("api-{name}.json")).unwrap_or_else(|| "[]".into()))
         }
         ["api", path, ..] => {
             let n = path.split('/').rev().nth(1).unwrap_or_default().to_string();

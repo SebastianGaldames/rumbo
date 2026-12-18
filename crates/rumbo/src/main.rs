@@ -9,6 +9,7 @@ mod detail;
 mod diff_tools;
 mod diff_view;
 mod file_history;
+mod github_picker;
 mod graph_paint;
 mod icons;
 mod ops;

@@ -22,7 +22,8 @@ icon_assets!(
         FileDiff,
         FileCode,
         Download,
-        FolderPlus
+        FolderPlus,
+        Lock
     ]
 );
 
@@ -68,3 +69,4 @@ pub const CHANGES_ONLY: IconName = IconName::FileDiff;
 pub const WHOLE_FILE: IconName = IconName::FileCode;
 pub const CLONE: IconName = IconName::Download;
 pub const NEW_REPO: IconName = IconName::FolderPlus;
+pub const PRIVATE: IconName = IconName::Lock;

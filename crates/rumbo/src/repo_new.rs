@@ -11,6 +11,7 @@ use std::time::Duration;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -19,6 +20,7 @@ use gpui_kit::*;
 
 use rumbo_core::setup::{self, TargetProblem};
 
+use crate::github_picker::{GithubPicker, Picked};
 use crate::ops::explain_error;
 use crate::state::{display_path, settings, t, ta};
 use crate::theme::base_blue;
@@ -35,6 +37,10 @@ pub struct NewRepoForm {
     kind: Kind,
     /// The address to clone (cloning only).
     url: Option<Entity<InputState>>,
+    /// Cloning: choosing from the person's GitHub repositories, made when
+    /// that tab is first shown.
+    picker: Option<Entity<GithubPicker>>,
+    from_github: bool,
     name: Entity<InputState>,
     /// The folder the new repository goes in.
     parent: PathBuf,
@@ -86,13 +92,14 @@ pub fn open(
     };
     let first = Cell::new(true);
     window.open_alert_dialog(cx, move |alert, window, cx| {
-        if first.replace(false) {
+        if first.replace(false) && !form.read(cx).from_github {
             let f = form.read(cx);
             let input = f.url.clone().unwrap_or_else(|| f.name.clone());
             input.update(cx, |s, cx| s.focus(window, cx));
         }
         let busy = form.read(cx).busy;
         let form_ok = form.clone();
+        let form_close = form.clone();
         alert
             .width(px(520.0))
             .title(SharedString::from(title.clone()))
@@ -108,6 +115,12 @@ pub fn open(
             .on_ok(move |_, window, cx| {
                 form_ok.update(cx, |f, cx| f.submit(window, cx));
                 false
+            })
+            .on_close(move |_, _, cx| {
+                // A sign-in waiting in the browser stops with the form.
+                if let Some(p) = form_close.read(cx).picker.clone() {
+                    p.update(cx, |p, _| p.stop());
+                }
             })
     });
 }
@@ -157,9 +170,11 @@ impl NewRepoForm {
                 },
             ));
         }
-        Self {
+        let mut this = Self {
             kind,
             url,
+            picker: None,
+            from_github: false,
             name,
             parent,
             auto_name: String::new(),
@@ -168,7 +183,42 @@ impl NewRepoForm {
             error: None,
             on_done,
             _subscriptions: subscriptions,
+        };
+        if kind == Kind::Clone {
+            this.show_github(true, window, cx);
         }
+        this
+    }
+
+    /// Switches between "From GitHub" and "Address".
+    fn show_github(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.from_github = on;
+        self.error = None;
+        if on && self.picker.is_none() {
+            let picker = cx.new(|cx| GithubPicker::new(window, cx));
+            let sub = cx.subscribe_in(
+                &picker,
+                window,
+                |this: &mut Self, _, p: &Picked, window, cx| {
+                    this.error = None;
+                    // A new pick replaces a name filled in from an earlier one.
+                    let typed = this.name.read(cx).value().to_string();
+                    if typed == this.auto_name {
+                        this.auto_name = p.name.clone();
+                        let name = p.name.clone();
+                        this.name.update(cx, |s, cx| s.set_value(name, window, cx));
+                    }
+                    if let Some(url) = &this.url {
+                        let value = p.url.clone();
+                        url.update(cx, |s, cx| s.set_value(value, window, cx));
+                    }
+                    cx.notify();
+                },
+            );
+            self._subscriptions.push(sub);
+            self.picker = Some(picker);
+        }
+        cx.notify();
     }
 
     fn pick_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -212,8 +262,24 @@ impl NewRepoForm {
             .as_ref()
             .map(|u| u.read(cx).value().trim().to_string());
         let name = self.name.read(cx).value().trim().to_string();
+        // Enter in the token field also reaches the dialog's button: while
+        // not connected there is nothing to clone yet.
+        let connected = self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.read(cx).is_connected());
+        if self.from_github && !connected {
+            return;
+        }
         if url.as_deref() == Some("") {
-            self.error = Some(t(cx, "clone-url-empty"));
+            self.error = Some(t(
+                cx,
+                if self.from_github {
+                    "gh-pick-one"
+                } else {
+                    "clone-url-empty"
+                },
+            ));
             cx.notify();
             return;
         }
@@ -308,7 +374,27 @@ impl Render for NewRepoForm {
         v_flex()
             .gap_3()
             .pt_1()
-            .when_some(self.url.clone(), |d, url| {
+            .when(self.kind == Kind::Clone, |d| {
+                let from_github = self.from_github;
+                d.child(
+                    TabBar::new("clone-mode")
+                        .segmented()
+                        .small()
+                        .selected_index(if from_github { 0 } else { 1 })
+                        .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                            if !this.busy {
+                                this.show_github(*ix == 0, window, cx);
+                            }
+                        }))
+                        .child(Tab::new().label(t(cx, "clone-from-github")))
+                        .child(Tab::new().label(t(cx, "clone-from-address"))),
+                )
+            })
+            .when_some(
+                self.picker.clone().filter(|_| self.from_github),
+                |d, picker| d.child(picker),
+            )
+            .when_some(self.url.clone().filter(|_| !self.from_github), |d, url| {
                 d.child(
                     v_flex()
                         .gap_1()

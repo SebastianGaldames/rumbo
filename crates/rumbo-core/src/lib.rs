@@ -16,9 +16,12 @@
 //! - [`setup`]: clone a repository or create a new one.
 //! - [`scan`]: finds repositories inside a folder (projects).
 //! - [`watch`]: notices outside changes so the view refreshes on its own.
+//! - [`account`]: connecting to GitHub (through `gh` or a stored token) to
+//!   list the person's repositories and organizations.
 //! - [`forge`]: pull requests through `gh` and `glab` (list, view, create,
 //!   check out), using their existing logins.
 
+pub mod account;
 pub mod conflict;
 pub mod edit;
 mod error;
