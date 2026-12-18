@@ -1,0 +1,12 @@
+[package]
+name = "rumbo-config"
+description = "Rumbo settings stored as TOML in the user's config folder."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+dirs.workspace = true
