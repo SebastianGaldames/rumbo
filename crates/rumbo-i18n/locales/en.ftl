@@ -1,0 +1,668 @@
+# Rumbo UI strings, English.
+
+## Top bar
+open-folder = Open folder
+opening = Opening…
+theme-system = Theme: system
+theme-light = Theme: light
+theme-dark = Theme: dark
+# Label of the button that switches to the other language, in that language.
+switch-language = Español
+no-project = No project
+project-summary = Summary
+start-tab = Start
+new-tab = New tab
+close-tab = Close tab
+fetch = Fetch
+pull = Pull
+push = Push
+later-milestone = Coming in a later version
+detached = no branch
+reload = Reload
+
+## Start screen
+start-open = Open…
+start-clone = Clone…
+start-create = Create…
+start-tagline = A simple client for Git. Open a repository, or a folder with several, to begin.
+start-projects = Projects
+start-recent = Recent repositories
+start-empty = Nothing here yet. Open a repository, or a folder that holds repositories to group them as a project.
+project-repo-count = { $count ->
+    [one] 1 repository
+   *[other] { $count } repositories
+}
+opened-ago = opened { $when }
+no-repos-found = No repositories found in this folder or two levels below it.
+reading = Reading…
+
+## Left column
+section-changes = Changes
+section-branches = Branches
+section-tags = Tags
+section-prs = Pull requests
+section-stash = Stash
+filter-branches = Filter branches
+show-all-branches = Show remote branches and tags
+branches-local = Local
+branches-remote = Remote
+no-tags = No tags yet.
+nothing-to-commit = Nothing to commit.
+merged = merged
+current = current
+
+## Graph
+uncommitted = { $count ->
+    [one] Uncommitted changes (1)
+   *[other] Uncommitted changes ({ $count })
+}
+folded-commits = { $count } commits
+search-commits = Search commits: message, author or id
+search-results = { $count ->
+    [one] 1 commit found
+   *[other] { $count } commits found
+}
+search-none = No commit matches.
+
+## Detail panel
+detail-author = Author
+detail-date = Date
+detail-commit = Commit
+detail-parents = Parents
+detail-files = Files
+loading = Loading…
+pick-file = Choose a file to see what changed.
+diff-binary = Binary file: no text to compare.
+diff-too-large = Too large to compare ({ $size } MB).
+diff-skipped = { $count ->
+    [one] 1 unchanged line
+   *[other] { $count } unchanged lines
+}
+diff-same = No differences.
+close-panel = Close panel
+change-added = added
+change-modified = modified
+change-deleted = deleted
+change-renamed = renamed
+change-untracked = new
+change-conflicted = conflict
+renamed-from = from { $path }
+
+## Project summary
+summary-repo = Repository
+summary-branch = Branch
+summary-base = Compared to main
+summary-remote = Remote
+summary-changes = Changes
+summary-ahead-behind = { $ahead } ahead · { $behind } behind
+summary-on-base = on main
+fetch-all = Fetch all
+
+## Errors and empty states
+not-a-repo = This folder is not a repository.
+git-not-run = Could not run git: { $error }
+read-failed = Could not read the repository: { $error }
+no-commits = This repository has no commits yet.
+
+## Branch status
+status-ahead = { $count ->
+    [one] 1 commit ahead of { $base }
+   *[other] { $count } commits ahead of { $base }
+}
+status-behind = { $count ->
+    [one] 1 commit behind { $base }
+   *[other] { $count } commits behind { $base }
+}
+status-on-base = You're on the base branch
+status-no-base = No base branch (main or master)
+status-sync = { $push } to push · { $pull } to pull
+status-no-upstream = No remote branch
+status-no-changes = No pending changes
+status-changed-files = { $count ->
+    [one] 1 changed file
+   *[other] { $count } changed files
+}
+
+## Relative time
+time-just-now = just now
+time-minutes = { $n } min ago
+time-hours = { $n } h ago
+time-days = { $n } d ago
+time-months = { $n } mo ago
+time-years = { $n } y ago
+
+## Changes and commit
+changes-staged = Staged
+changes-unstaged = Not staged
+changes-none-staged = Nothing staged yet. Check the files or blocks you want in the commit.
+changes-none-unstaged = No changes left to stage.
+stage-all = Stage all
+unstage-all = Unstage all
+stage-file = Stage file
+unstage-file = Unstage file
+stage-hunk = Stage this block
+unstage-hunk = Unstage this block
+new-file-whole = New file: it is staged whole
+discard = Discard
+discard-file = Discard the file's changes
+discard-new-file = Delete the new file
+discard-hunk = Discard this block
+discard-only-unstaged = Only changes that are not staged can be discarded. Unstage the file first.
+confirm-discard-file-title = Discard the changes to { $file }?
+confirm-discard-file-body = The changes not staged in this file are lost and cannot be recovered.
+confirm-discard-new-title = Delete { $file }?
+confirm-discard-new-body = It is a new file Git does not keep yet. It is deleted from the folder and cannot be recovered.
+confirm-discard-hunk-title = Discard this block?
+confirm-discard-hunk-body = The lines of this block go back to how they were. The change cannot be recovered.
+commit-summary = Commit summary (required)
+commit-description = Description (optional)
+commit-amend = Amend the last commit
+commit-button = Commit
+commit-button-count = { $count ->
+    [one] Commit 1 file
+   *[other] Commit { $count } files
+}
+commit-amend-button = Amend commit
+commit-need-summary = Write a summary for the commit.
+commit-need-staged = Stage at least one file to commit.
+commit-no-head = There are no commits to amend yet.
+commit-hint = { $keys } to commit
+amend-hint = The last commit is replaced with this message and what is staged.
+commit-done = Committed: { $summary }
+commit-amended = Commit amended: { $summary }
+working = Working…
+cancel = Cancel
+ok = Got it
+delete = Delete
+rename = Rename
+
+## Branches and tags
+branch-new = New branch
+branch-new-title = Create branch
+branch-new-from = From { $from }
+branch-name = Branch name
+branch-switch-after = Switch to the new branch
+branch-create = Create branch
+branch-created = Branch { $name } created
+branch-switch = Switch to this branch
+branch-switch-to = Switch to { $name }
+branch-switched = You are now on { $name }
+branch-switched-carry = You are now on { $name }. Your uncommitted changes came along.
+branch-create-here = Create branch here…
+branch-create-from = Create branch from here…
+branch-rename = Rename…
+branch-rename-title = Rename branch { $name }
+branch-renamed = The branch is now called { $name }
+branch-delete = Delete…
+branch-delete-title = Delete branch { $name }?
+branch-delete-body = It is deleted in this repository only. Its commits stay on the other branches that have them.
+branch-delete-unmerged-title = Branch { $name } has work no other branch has
+branch-delete-unmerged-body = It has commits that are on no other branch. If you delete it anyway, those commits may be lost.
+branch-delete-force = Delete anyway
+branch-deleted = Branch { $name } deleted
+branch-remote-label = remote
+name-empty = Type a name.
+name-invalid = That name does not work: no spaces or ~ ^ : ? * [ \, not starting with "-" and not ending in "/" or ".".
+name-exists = One with that name already exists.
+tag-create-here = Create tag here…
+tag-new-title = Create tag
+tag-on = On { $commit }
+tag-name = Tag name (for example v1.0)
+tag-annotated = Annotated tag (with a message)
+tag-message = Tag message
+tag-create = Create tag
+tag-created = Tag { $name } created
+tag-delete = Delete tag…
+tag-delete-title = Delete tag { $name }?
+tag-delete-body = It is deleted in this repository only; if it was already pushed to a remote, it stays there.
+tag-deleted = Tag { $name } deleted
+copy-commit-id = Copy commit id
+
+## Git errors
+error-title-stage = Could not stage
+error-title-unstage = Could not unstage
+error-title-discard = Could not discard
+error-title-commit = The commit was not made
+error-title-switch = Did not switch to { $name }
+error-title-branch = Could not finish the branch operation
+error-title-tag = Could not finish the tag operation
+problem-local-changes = You have uncommitted changes in these files that this operation would overwrite. Commit them, save them in a stash or discard them first. Nothing was changed.
+problem-untracked = There are new files this operation would overwrite. Move, commit or delete them first. Nothing was changed.
+problem-not-merged = The branch has commits that are on no other branch.
+problem-exists = A branch or tag with that name already exists.
+problem-invalid-name = That name is not allowed for a branch or tag.
+problem-branch-in-use = You cannot delete the branch you are on (or one open in another worktree). Switch branches first.
+problem-nothing-to-commit = Nothing is staged for the commit.
+problem-identity = Git does not know your name and email. Set them with "git config --global user.name" and "user.email".
+problem-patch = The file changed meanwhile and the block no longer fits. It was read again: try once more.
+problem-locked = Another Git program is using this repository. Wait for it to finish and try again.
+problem-unmerged = A merge or rebase is half done, with unresolved conflicts.
+problem-signing = Signing failed. Check your signing setup (GPG or SSH).
+problem-hook = A hook of the repository (a script that checks each commit) stopped it. This is what it said:
+problem-unknown = Git could not finish the operation.
+problem-auth = The server did not accept your login. Rumbo never stores passwords: git uses your own. Run "git fetch" once in a terminal so git can ask for your credentials (or set up Git Credential Manager), then try again.
+problem-ssh = The server refused your SSH key, or it does not trust the server yet. Check your key with "ssh -T git@<server>" in a terminal (it also lets you accept the server the first time), then try again.
+problem-network = Could not reach the server. Check your internet connection or VPN, and the remote's address ("git remote -v").
+problem-remote-not-found = The remote repository does not exist, or you do not have access to it. Check its address with "git remote -v".
+problem-no-upstream = This branch does not follow a remote branch yet. Push it once to publish it.
+problem-no-remote = This repository has no remote. Add one with "git remote add origin <address>".
+problem-push-rejected = The remote has commits you do not have. Pull first, then push again.
+problem-pull-diverged = Both your branch and the remote have new commits. Choose merge or rebase.
+problem-dirty = You have uncommitted changes. Commit them or save them in a stash first.
+problem-detached = No branch is checked out. Switch to a branch first.
+files-affected = Files:
+show-raw = Show git's original text
+hide-raw = Hide the original text
+
+## Command palette
+palette-placeholder = Search an action, branch or commit…
+palette-branches-placeholder = Switch to branch…
+palette-actions = Actions
+palette-branches = Branches
+palette-commits = Commits
+palette-empty = Nothing matches.
+action-stage-all = Stage all
+action-commit = Commit
+action-amend = Amend the last commit
+action-discard = Discard the chosen changes
+action-new-branch = Create branch…
+action-switch-branch = Switch branch…
+action-show-changes = Show uncommitted changes
+action-search = Search commits
+action-reload = Reload
+action-shortcuts = Keyboard shortcuts
+palette-merge-placeholder = Merge which branch into the current one…
+palette-rebase-placeholder = Rebase the current branch onto…
+palette-compare-placeholder = Compare the current branch with…
+action-fetch = Fetch
+action-pull = Pull
+action-push = Push
+action-push-tags = Push tags
+action-merge = Merge a branch into the current one…
+action-rebase = Rebase the current branch onto…
+action-compare = Compare branches…
+action-stash = Save changes in a stash
+action-conflicts = Show conflicts
+
+## Keyboard shortcuts
+shortcuts-title = Keyboard shortcuts
+shortcuts-general = General
+shortcuts-navigation = Navigation
+shortcuts-changes = Changes and commit
+shortcuts-branches = Branches
+sc-open = Open repository or folder
+sc-new-tab = New tab
+sc-close-tab = Close tab
+sc-next-tab = Next / previous tab
+sc-goto-tab = Go to tab N (1 to 9)
+sc-palette = Command palette
+sc-shortcuts = Keyboard shortcuts
+sc-reload = Reload
+sc-sections = Changes, Branches, Pull requests, Stash (1 to 4)
+sc-move = Move through commits or files
+sc-open-item = Open details
+sc-close-panel = Close panel
+sc-search = Search commits
+sc-toggle-stage = Stage or unstage the chosen file or block
+sc-stage-all = Stage all
+sc-commit = Commit
+sc-amend = Amend the last commit (twice: review, then confirm)
+sc-discard = Discard the file's or block's changes (asks first)
+sc-switch-branch = Switch branch
+sc-new-branch = Create branch
+shortcuts-conflicts = Conflicts
+sc-fetch = Fetch
+sc-pull = Pull
+sc-push = Push
+sc-stash = Save a stash
+sc-conflict-move = Previous / next conflict
+sc-use-mine = Use mine
+sc-use-theirs = Use theirs
+sc-use-both = Use both
+tag-push = Push the tag
+
+## Sync (fetch, pull, push)
+fetch-tip = Bring new commits and branches from the remote (changes none of yours)
+pull-tip = Bring the new commits of this branch's remote into it
+push-tip = Send your new commits on this branch to the remote
+fetch-all-tip = Fetch every repository of the project
+busy-fetch = Fetching…
+busy-pull = Pulling…
+busy-push = Pushing…
+busy-merge = Merging…
+busy-rebase = Rebasing…
+busy-continue = Finishing…
+busy-abort = Cancelling…
+fetch-nothing = Nothing new on the remote.
+fetch-done = { $count ->
+    [one] Fetched: 1 branch or tag is new or moved
+   *[other] Fetched: { $count } branches or tags are new or moved
+}{ $removed ->
+    [0] .
+    [one] , and 1 deleted remote branch was removed.
+   *[other] , and { $removed } deleted remote branches were removed.
+}
+fetch-row-waiting = Waiting to fetch…
+fetch-row-nothing = Fetched: nothing new
+fetch-row-done = { $count ->
+    [one] Fetched: 1 branch or tag updated
+   *[other] Fetched: { $count } branches or tags updated
+}
+fetch-row-no-remote = No remote to fetch from
+fetch-row-auth = Could not log in to the server
+fetch-row-network = Could not reach the server
+fetch-row-not-found = The remote repository was not found
+fetch-row-failed = Could not fetch
+pull-up-to-date = Already up to date with the remote.
+pull-done = { $count ->
+    [one] Pulled 1 commit from { $from }.
+   *[other] Pulled { $count } commits from { $from }.
+}
+pull-diverged-title = Both sides have new commits
+pull-diverged-body = Your branch and the remote each have commits the other lacks, and your git settings do not say how to join them. Merge keeps both histories with a merge commit; rebase redoes your commits on top of the remote's. If unsure, choose merge. (To decide once and for all: git config --global pull.rebase false, or true.)
+pull-merge = Merge
+pull-rebase = Rebase
+push-nothing = Nothing to push: { $target } already has all your commits.
+push-done = { $count ->
+    [0] Pushed to { $target }.
+    [one] Pushed 1 commit to { $target }.
+   *[other] Pushed { $count } commits to { $target }.
+}
+push-tags-done = Tags pushed to { $remote }.
+push-tag-done = Tag { $name } pushed to { $remote }.
+push-rejected-title = The remote has commits you do not have
+push-rejected-body = Someone pushed to this branch since you last pulled, so the remote refused your commits (Rumbo never overwrites the remote). Pull those changes first, then push again.
+pull-first = Pull now
+publish = Publish
+publish-title = Publish { $branch } to { $remote }?
+publish-body = { $branch } does not exist on { $remote } yet. It will be created there { $count ->
+    [0] at your current commit
+    [one] with your 1 new commit
+   *[other] with your { $count } new commits
+}, and later pushes and pulls will use it.
+
+## Merge and rebase
+merge = Merge
+rebase = Rebase
+branch-merge-into = Merge into { $current }
+branch-rebase-onto = Rebase { $current } onto this
+branch-compare = Compare with the current branch
+branch-compare-other = Compare with another branch…
+merge-title = Merge { $name } into { $current }?
+merge-body = The commits of { $name } that { $current } lacks come into { $current }. If both changed the same lines, Rumbo shows the conflicts so you choose what stays, and you can cancel the merge until it is finished.
+rebase-title = Rebase { $current } onto { $name }?
+rebase-body = Your commits on { $current } that { $name } lacks are redone, one by one, on top of { $name }. They get new ids: if you already pushed them, prefer a merge. If there are conflicts you resolve them commit by commit, and you can cancel the rebase until it is finished.
+merge-done = Merged { $name } into { $current }.
+merge-up-to-date = { $current } already has everything from { $name }.
+rebase-done = { $current } is now on top of { $name }.
+rebase-up-to-date = { $current } is already on top of { $name }.
+error-title-fetch = Could not fetch
+error-title-pull = Could not pull
+error-title-push = Could not push
+error-title-merge = Could not merge
+error-title-rebase = Could not rebase
+error-title-continue = Could not finish
+error-title-abort = Could not cancel
+error-title-conflict = Could not save the resolution
+error-title-stash = The stash operation failed
+stopped-with-conflicts = { $count ->
+    [one] Stopped with conflicts in 1 file. Choose what stays.
+   *[other] Stopped with conflicts in { $count } files. Choose what stays.
+}
+
+## Conflicts
+banner-merge = Merging { $name }
+banner-merge-remote = Pulling: merging { $name } from the remote
+conflict-remote-branch = { $name } (remote)
+banner-rebase = Rebasing { $name }
+banner-cherry-pick = Cherry-pick in progress
+banner-revert = Revert in progress
+banner-stash = Conflicts from applying a stash
+banner-conflicts = { $count ->
+    [one] 1 file with conflicts
+   *[other] { $count } files with conflicts
+}
+banner-ready-merge = No conflicts left: finish the merge to make its commit.
+banner-ready-rebase = No conflicts left: continue the rebase.
+banner-ready-cherry-pick = No conflicts left: continue the cherry-pick.
+banner-ready-revert = No conflicts left: continue the revert.
+banner-ready-stash = No conflicts left.
+banner-resolve = Resolve conflicts
+continue-merge = Finish the merge
+continue-rebase = Continue the rebase
+continue-cherry-pick = Continue the cherry-pick
+continue-revert = Continue the revert
+continue-stash = Done
+abort-merge = Cancel the merge
+abort-rebase = Cancel the rebase
+abort-cherry-pick = Cancel the cherry-pick
+abort-revert = Cancel the revert
+abort-stash = Undo the stash changes
+abort-merge-title = Cancel the merge?
+abort-merge-body = Everything goes back to how it was before the merge started. The conflict resolutions you made are lost.
+abort-rebase-title = Cancel the rebase?
+abort-rebase-body = Your branch goes back to how it was before the rebase started. The conflict resolutions you made are lost.
+abort-cherry-pick-title = Cancel the cherry-pick?
+abort-cherry-pick-body = Everything goes back to how it was before the cherry-pick started.
+abort-revert-title = Cancel the revert?
+abort-revert-body = Everything goes back to how it was before the revert started.
+abort-stash-title = Undo the stash's changes?
+abort-stash-body = The conflicted files go back to the last commit and the resolutions you made are lost. The stash is kept, so you can apply it again.
+finished-merge = Merge finished.
+finished-rebase = Rebase finished.
+finished-cherry-pick = Cherry-pick finished.
+finished-revert = Revert finished.
+finished-stash = Conflicts resolved.
+aborted-merge = Merge cancelled: everything is as before.
+aborted-rebase = Rebase cancelled: your branch is as before.
+aborted-cherry-pick = Cherry-pick cancelled.
+aborted-revert = Revert cancelled.
+aborted-stash = The stash's changes were undone; the stash is kept.
+conflicts-title = Conflicts
+conflicts-files-left = { $count ->
+    [one] 1 file still has conflicts
+   *[other] { $count } files still have conflicts
+}
+conflicts-none-left = No conflicts left
+conflict-pick-file = Choose a file with conflicts.
+conflict-block = Conflict { $n } of { $total }
+conflict-pending-blocks = { $count ->
+    [0] All { $total } resolved
+    [one] 1 of { $total } left in this file
+   *[other] { $count } of { $total } left in this file
+}
+conflict-mine = Mine
+conflict-theirs = Theirs
+conflict-use-mine = Use mine
+conflict-use-theirs = Use theirs
+conflict-use-both = Use both
+conflict-edit = Edit by hand
+conflict-edit-file = Edit the whole file
+conflict-whole-mine = Use my whole version
+conflict-whole-theirs = Use their whole version
+conflict-mark-resolved = Mark as resolved
+conflict-resolved = Resolved
+conflict-undo = Undo
+conflict-side-empty = (nothing)
+conflict-your-commit = your commit
+conflict-onto = the branch underneath
+conflict-folder = your folder
+conflict-stash = the stash
+conflict-no-markers = This file has no conflict marks: it may be binary, or one side deleted it. Keep one side's version, or edit it outside Rumbo and mark it as resolved.
+conflict-file-resolved = { $name } resolved.
+conflict-edit-block-title = Edit conflict { $n }
+conflict-edit-file-title = Edit { $name }
+conflict-edit-block-hint = Write what this part should say. Both sides are below to start from.
+conflict-edit-file-hint = Remove the <<<<<<<, ======= and >>>>>>> marks when you are done; once none are left the file counts as resolved.
+conflict-keys = { $move } move · { $pick } mine, theirs, both
+save = Save
+
+## Stash
+stash-empty = No stashes saved.
+stash-save-title = Save changes in a stash
+stash-save-context = Your uncommitted changes are put aside and the folder goes back to the last commit. Apply the stash later to get them back.
+stash-message = Message (optional)
+stash-untracked = Include new files
+stash-save = Save in stash
+stash-saved = Changes saved in a stash.
+stash-nothing = There are no changes to save.
+stash-apply = Apply
+stash-pop = Apply and delete
+stash-view = View changes
+stash-drop = Delete…
+stash-drop-title = Delete the stash "{ $name }"?
+stash-drop-body = Its changes are lost for good.
+stash-applied = Stash applied; it is still saved.
+stash-popped = Stash applied and deleted.
+stash-dropped = Stash deleted.
+
+## Compare and file history
+compare-title = Compare branches
+compare-pick = Choose a branch
+compare-pick-both = Choose two branches to compare.
+compare-swap = Swap
+compare-summary = { $a } has { $ahead } commits that { $b } lacks; { $b } has { $behind } that { $a } lacks.
+compare-only = Only in { $name } · { $count }
+compare-none = None.
+compare-files = Files that differ · { $count }
+compare-same-files = The files are the same.
+file-history = File history
+history-title = History of { $name }
+history-count = { $count ->
+    [one] 1 commit changed it
+   *[other] { $count } commits changed it
+}
+history-empty = No commit changed this file yet.
+
+## Pull requests (GitHub through gh, GitLab through glab)
+action-show-prs = Show pull requests
+action-create-pr = Create pull request…
+pr-filter-open = Open
+pr-filter-mine = Mine
+pr-refresh = Refresh pull requests
+pr-none-open = No open pull requests.
+pr-none-mine = You have no open pull requests.
+prs-no-remote = This repository has no remote, so it has no pull requests.
+prs-not-forge = The remote ({ $host }) is not on GitHub or GitLab. Pull requests work with GitHub and GitLab only.
+prs-not-installed = To see { $forge } pull requests, install { $tool } ({ $url }) and log in once in a terminal:
+prs-not-logged-in = { $tool } is installed but not logged in to { $host }. Run this once in a terminal, then refresh:
+pr-state-open = Open
+pr-state-draft = Draft
+pr-state-closed = Closed
+pr-state-merged = Merged
+pr-checks-passing = Checks passed
+pr-checks-failing = Checks failed
+pr-checks-pending = Checks running
+pr-review-approved = Approved
+pr-review-changes = Changes requested
+pr-review-required = Review required
+pr-approvals = { $count ->
+    [one] 1 approval
+   *[other] { $count } approvals
+}
+pr-opened-by = Opened by { $author } { $when }
+pr-open-browser = Open in browser
+pr-checkout = Check out branch
+pr-checkout-tip = Switch to { $branch } here, like switching branches
+pr-tab-description = Description
+pr-tab-commits = Commits ({ $count })
+pr-tab-files = Files ({ $count })
+pr-no-description = No description.
+pr-no-commits = No commits.
+pr-no-files = No changed files.
+pr-commits-hint = Click a commit to find it in the graph (if it was fetched).
+busy-checkout = Checking out…
+busy-create-pr = Creating…
+pr-checked-out = Switched to { $branch }
+pr-checked-out-carry = Switched to { $branch } (your uncommitted changes came along)
+error-title-pr-checkout = Could not check out #{ $number }
+pr-create-title = Create pull request
+mr-create-title = Create merge request
+pr-publish-first-title = Publish the branch first?
+pr-publish-first-body = { $branch } is not on { $remote } yet. A pull request needs the branch there, so it will be published first.
+pr-publish-and-continue = Publish and continue
+pr-push-first-title = Push your commits first?
+pr-push-first-body = { $count ->
+    [one] 1 commit is
+   *[other] { $count } commits are
+} not on { $target } yet, so the pull request would not include { $count ->
+    [one] it
+   *[other] them
+}.
+pr-push-and-continue = Push and continue
+pr-continue-without-push = Continue without pushing
+pr-form-from = From
+pr-form-title = Title
+pr-form-title-placeholder = What this change does
+pr-form-body = Description
+pr-form-body-placeholder = Why, what changed, how to try it (Markdown)
+pr-form-draft = Create as draft
+pr-form-note = It goes into { $base }. Reviewers, labels and the rest can be set on the website.
+pr-form-create = Create
+pr-form-title-empty = Write a title.
+pr-form-same-branch = Pick a base branch other than the current one.
+pr-created = Pull request #{ $number } created
+mr-created = Merge request !{ $number } created
+pr-created-no-number = Pull request created
+mr-created-no-number = Merge request created
+pr-create-failed = Could not create the pull request
+mr-create-failed = Could not create the merge request
+forge-not-installed = { $tool } is not installed. Get it from { $url } and log in once in a terminal.
+forge-not-logged-in = { $tool } is not logged in, or its login expired. Run this in a terminal, then try again:
+forge-network = Could not reach { $forge }. Check your internet connection and try again.
+forge-no-permission = Your account does not have permission to do this in this repository.
+forge-not-found = Not found. It may have been deleted, or your account cannot see it.
+forge-already-exists = A pull request for this branch already exists.
+forge-not-pushed = The branch is not on the remote, or it has nothing new compared to the base branch.
+forge-unknown = { $tool } could not do it. Its own message is below.
+pr-open-existing = Open the existing one
+show-raw-tool = Show the tool's original message
+hide-raw-tool = Hide the original message
+
+## Branch column and drag and drop
+label-tag = Tag
+label-current = Current branch
+label-local = On this computer
+label-remote = On { $remote } · { $host }
+label-remote-only = Only on the remote
+remote-local-folder = local folder
+dnd-merge = Merge { $name } into { $target }
+dnd-merge-switch = Switch to { $target } and merge { $name } there
+dnd-rebase = Rebase { $name } onto { $target }
+dnd-rebase-switch = Switch to { $name } and rebase it onto { $target }
+dnd-compare = Compare { $name } with { $target }
+dnd-create-pr = Create a pull request from { $name }
+dnd-pr-switch-body = To create the pull request, Rumbo first switches to { $name } (your uncommitted changes come along if they don't clash). Then it checks the branch is on the remote.
+dnd-switch-and-continue = Switch and continue
+switch-first = Rumbo first switches to { $name }; if your uncommitted changes clash with that branch, it doesn't switch and tells you.
+
+## Large diffs and editing
+diff-changes-only = Changes only
+diff-whole-file = Whole file
+diff-expand = Enlarge the diff
+diff-shrink = Back to normal size
+edit-block = Edit this block
+edit-block-title = Editing block { $number } · lines { $from }–{ $to }
+edit-block-hint = Change the block as you like and save. What you leave replaces those lines of the file.
+edit-cancel = Cancel editing
+edit-save = Save
+edit-save-tip = Save the file ({ $keys })
+edit-unsaved = Unsaved
+edit-saved = Saved { $file }
+edit-save-failed = Could not save
+edit-binary = This file is not text: it can't be edited here.
+edit-not-utf8 = This file is not UTF-8: Rumbo doesn't edit it, so its encoding stays as it is.
+edit-too-large = The file is too large to edit here ({ $size } MB).
+edit-missing = The file is no longer in the folder.
+edit-changed = The file changed since you opened it: the block is not the same any more. Open it again and retry.
+edit-io = Could not read or write the file: { $error }
+unsaved-title = You have unsaved edits in { $file }
+unsaved-body = If you go on without saving, they are lost. What should Rumbo do?
+unsaved-discard = Discard
+unsaved-save = Save
+unsaved-close-body = Closing the tab discards what you didn't save.
+unsaved-close = Close anyway
+sc-expand-diff = Enlarge or shrink the diff
+sc-save = Save the file you're editing
+action-expand-diff = Enlarge the diff
+action-save = Save file

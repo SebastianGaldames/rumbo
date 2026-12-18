@@ -1,0 +1,15 @@
+[package]
+name = "rumbo-i18n"
+description = "English and Spanish UI strings for Rumbo (Fluent)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fluent-bundle.workspace = true
+unic-langid.workspace = true
+sys-locale.workspace = true
+
+[dev-dependencies]
+fluent-syntax = "0.12"

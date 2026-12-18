@@ -1,0 +1,677 @@
+# Textos de la interfaz de Rumbo, español.
+
+## Barra superior
+open-folder = Abrir carpeta
+opening = Abriendo…
+theme-system = Tema: sistema
+theme-light = Tema: claro
+theme-dark = Tema: oscuro
+# Botón que cambia al otro idioma, escrito en ese idioma.
+switch-language = English
+no-project = Sin proyecto
+project-summary = Resumen
+start-tab = Inicio
+new-tab = Nueva pestaña
+close-tab = Cerrar pestaña
+fetch = Traer
+pull = Bajar
+push = Subir
+later-milestone = Llega en una próxima versión
+detached = sin rama
+reload = Recargar
+
+## Pantalla de inicio
+start-open = Abrir…
+start-clone = Clonar…
+start-create = Crear…
+start-tagline = Un cliente simple para Git. Abre un repositorio, o una carpeta con varios, para empezar.
+start-projects = Proyectos
+start-recent = Repos recientes
+start-empty = Todavía no hay nada. Abre un repositorio, o una carpeta con repositorios para agruparlos como proyecto.
+project-repo-count = { $count ->
+    [one] 1 repositorio
+   *[other] { $count } repositorios
+}
+opened-ago = abierto { $when }
+no-repos-found = No se encontraron repositorios en esta carpeta ni dos niveles más abajo.
+reading = Leyendo…
+
+## Columna izquierda
+section-changes = Cambios
+section-branches = Ramas
+section-tags = Etiquetas
+section-prs = Pull requests
+section-stash = Stash
+filter-branches = Filtrar ramas
+show-all-branches = Mostrar ramas remotas y etiquetas
+branches-local = Locales
+branches-remote = Remotas
+no-tags = Todavía no hay etiquetas.
+nothing-to-commit = Nada que guardar.
+merged = mezclada
+current = actual
+
+## Grafo
+uncommitted = { $count ->
+    [one] Cambios sin guardar (1)
+   *[other] Cambios sin guardar ({ $count })
+}
+folded-commits = { $count } commits
+search-commits = Buscar commits: mensaje, autor o id
+search-results = { $count ->
+    [one] 1 commit encontrado
+   *[other] { $count } commits encontrados
+}
+search-none = Ningún commit coincide.
+
+## Panel de detalle
+detail-author = Autor
+detail-date = Fecha
+detail-commit = Commit
+detail-parents = Padres
+detail-files = Archivos
+loading = Cargando…
+pick-file = Elige un archivo para ver qué cambió.
+diff-binary = Archivo binario: no hay texto que comparar.
+diff-too-large = Demasiado grande para comparar ({ $size } MB).
+diff-skipped = { $count ->
+    [one] 1 línea sin cambios
+   *[other] { $count } líneas sin cambios
+}
+diff-same = Sin diferencias.
+close-panel = Cerrar panel
+change-added = agregado
+change-modified = modificado
+change-deleted = borrado
+change-renamed = renombrado
+change-untracked = nuevo
+change-conflicted = conflicto
+renamed-from = desde { $path }
+
+## Resumen del proyecto
+summary-repo = Repositorio
+summary-branch = Rama
+summary-base = Frente a main
+summary-remote = Remoto
+summary-changes = Cambios
+summary-ahead-behind = { $ahead } adelante · { $behind } atrás
+summary-on-base = en main
+fetch-all = Traer todo
+
+## Errores y estados vacíos
+not-a-repo = Esta carpeta no es un repositorio.
+git-not-run = No se pudo ejecutar git: { $error }
+read-failed = No se pudo leer el repositorio: { $error }
+no-commits = Este repositorio todavía no tiene commits.
+
+## Estado de la rama
+status-ahead = { $count ->
+    [one] 1 commit tuyo que { $base } no tiene
+   *[other] { $count } commits tuyos que { $base } no tiene
+}
+status-behind = { $count ->
+    [one] { $base } tiene 1 que tú no
+   *[other] { $base } tiene { $count } que tú no
+}
+status-on-base = Estás en la rama base
+status-no-base = Sin rama base (main o master)
+status-sync = { $push } sin subir · { $pull } por bajar
+status-no-upstream = Sin rama remota
+status-no-changes = Sin cambios pendientes
+status-changed-files = { $count ->
+    [one] 1 archivo cambiado
+   *[other] { $count } archivos cambiados
+}
+
+## Tiempo relativo
+time-just-now = recién
+time-minutes = hace { $n } min
+time-hours = hace { $n } h
+time-days = { $n ->
+    [one] hace 1 día
+   *[other] hace { $n } días
+}
+time-months = { $n ->
+    [one] hace 1 mes
+   *[other] hace { $n } meses
+}
+time-years = { $n ->
+    [one] hace 1 año
+   *[other] hace { $n } años
+}
+
+## Cambios y commit
+changes-staged = Preparados
+changes-unstaged = Sin preparar
+changes-none-staged = Nada preparado todavía. Marca los archivos o bloques que quieres en el commit.
+changes-none-unstaged = No quedan cambios sin preparar.
+stage-all = Preparar todo
+unstage-all = Quitar todo
+stage-file = Preparar archivo
+unstage-file = Quitar de preparados
+stage-hunk = Preparar este bloque
+unstage-hunk = Quitar este bloque de preparados
+new-file-whole = Archivo nuevo: se prepara completo
+discard = Descartar
+discard-file = Descartar los cambios del archivo
+discard-new-file = Borrar el archivo nuevo
+discard-hunk = Descartar este bloque
+discard-only-unstaged = Solo se descartan cambios sin preparar. Quita el archivo de preparados primero.
+confirm-discard-file-title = ¿Descartar los cambios de { $file }?
+confirm-discard-file-body = Los cambios sin preparar de este archivo se pierden y no se pueden recuperar.
+confirm-discard-new-title = ¿Borrar { $file }?
+confirm-discard-new-body = Es un archivo nuevo que Git todavía no guarda. Se borra de la carpeta y no se puede recuperar.
+confirm-discard-hunk-title = ¿Descartar este bloque?
+confirm-discard-hunk-body = Las líneas de este bloque vuelven a como estaban. El cambio no se puede recuperar.
+commit-summary = Resumen del commit (obligatorio)
+commit-description = Descripción (opcional)
+commit-amend = Corregir el último commit
+commit-button = Hacer commit
+commit-button-count = { $count ->
+    [one] Hacer commit de 1 archivo
+   *[other] Hacer commit de { $count } archivos
+}
+commit-amend-button = Corregir commit
+commit-need-summary = Escribe un resumen para el commit.
+commit-need-staged = Prepara al menos un archivo para hacer commit.
+commit-no-head = Todavía no hay commits que corregir.
+commit-hint = { $keys } para hacer commit
+amend-hint = Se reemplaza el último commit con este mensaje y lo preparado.
+commit-done = Commit hecho: { $summary }
+commit-amended = Commit corregido: { $summary }
+working = Trabajando…
+cancel = Cancelar
+ok = Entendido
+delete = Borrar
+rename = Renombrar
+
+## Ramas y etiquetas
+branch-new = Nueva rama
+branch-new-title = Crear rama
+branch-new-from = Desde { $from }
+branch-name = Nombre de la rama
+branch-switch-after = Cambiar a la nueva rama
+branch-create = Crear rama
+branch-created = Rama { $name } creada
+branch-switch = Cambiar a esta rama
+branch-switch-to = Cambiar a { $name }
+branch-switched = Ahora estás en { $name }
+branch-switched-carry = Ahora estás en { $name }. Tus cambios sin guardar vinieron contigo.
+branch-create-here = Crear rama aquí…
+branch-create-from = Crear rama desde aquí…
+branch-rename = Renombrar…
+branch-rename-title = Renombrar la rama { $name }
+branch-renamed = La rama ahora se llama { $name }
+branch-delete = Borrar…
+branch-delete-title = ¿Borrar la rama { $name }?
+branch-delete-body = Se borra solo en este repositorio. Sus commits siguen en las otras ramas que los tengan.
+branch-delete-unmerged-title = La rama { $name } tiene trabajo que no está en otra rama
+branch-delete-unmerged-body = Tiene commits que no están en ninguna otra rama. Si la borras igual, esos commits pueden perderse.
+branch-delete-force = Borrar igual
+branch-deleted = Rama { $name } borrada
+branch-remote-label = remota
+name-empty = Escribe un nombre.
+name-invalid = Ese nombre no sirve: sin espacios ni ~ ^ : ? * [ \, sin empezar con «-» y sin terminar en «/» o «.».
+name-exists = Ya existe una con ese nombre.
+tag-create-here = Crear etiqueta aquí…
+tag-new-title = Crear etiqueta
+tag-on = En { $commit }
+tag-name = Nombre de la etiqueta (por ejemplo v1.0)
+tag-annotated = Etiqueta anotada (con mensaje)
+tag-message = Mensaje de la etiqueta
+tag-create = Crear etiqueta
+tag-created = Etiqueta { $name } creada
+tag-delete = Borrar etiqueta…
+tag-delete-title = ¿Borrar la etiqueta { $name }?
+tag-delete-body = Se borra solo en este repositorio; si ya se subió a un remoto, allá sigue.
+tag-deleted = Etiqueta { $name } borrada
+copy-commit-id = Copiar el id del commit
+
+## Errores de git
+error-title-stage = No se pudo preparar
+error-title-unstage = No se pudo quitar de preparados
+error-title-discard = No se pudo descartar
+error-title-commit = No se hizo el commit
+error-title-switch = No se cambió a { $name }
+error-title-branch = No se pudo completar la operación con la rama
+error-title-tag = No se pudo completar la operación con la etiqueta
+problem-local-changes = Tienes cambios sin guardar en estos archivos y esta operación los sobrescribiría. Haz commit, guárdalos en un stash o descártalos primero. No se cambió nada.
+problem-untracked = Hay archivos nuevos que esta operación sobrescribiría. Muévelos, haz commit o bórralos primero. No se cambió nada.
+problem-not-merged = La rama tiene commits que no están en ninguna otra rama.
+problem-exists = Ya existe una rama o etiqueta con ese nombre.
+problem-invalid-name = Ese nombre no está permitido para una rama o etiqueta.
+problem-branch-in-use = No se puede borrar la rama en la que estás (o que está abierta en otra carpeta de trabajo). Cambia de rama primero.
+problem-nothing-to-commit = No hay nada preparado para el commit.
+problem-identity = Git no sabe tu nombre ni tu correo. Configúralos con «git config --global user.name» y «user.email».
+problem-patch = El archivo cambió mientras tanto y el bloque ya no calza. Se volvió a leer: inténtalo de nuevo.
+problem-locked = Otro programa de Git está usando este repositorio. Espera a que termine e inténtalo otra vez.
+problem-unmerged = Hay un merge o rebase a medias con conflictos sin resolver.
+problem-signing = No se pudo firmar. Revisa tu configuración de firma (GPG o SSH).
+problem-hook = Un hook del repositorio (un script que revisa cada commit) lo detuvo. Esto dijo:
+problem-unknown = Git no pudo completar la operación.
+problem-auth = El servidor no aceptó tu usuario. Rumbo nunca guarda contraseñas: git usa las tuyas. Ejecuta una vez «git fetch» en una terminal para que git te pida tus datos (o configura Git Credential Manager) y vuelve a intentar.
+problem-ssh = El servidor rechazó tu clave SSH, o todavía no confías en ese servidor. Prueba tu clave con «ssh -T git@<servidor>» en una terminal (también te deja aceptar el servidor la primera vez) y vuelve a intentar.
+problem-network = No se pudo llegar al servidor. Revisa tu conexión a internet o la VPN, y la dirección del remoto («git remote -v»).
+problem-remote-not-found = El repositorio remoto no existe o no tienes acceso. Revisa su dirección con «git remote -v».
+problem-no-upstream = Esta rama todavía no sigue a una rama remota. Súbela una vez para publicarla.
+problem-no-remote = Este repositorio no tiene remoto. Agrega uno con «git remote add origin <dirección>».
+problem-push-rejected = El remoto tiene commits que tú no tienes. Baja primero y vuelve a subir.
+problem-pull-diverged = Tu rama y el remoto tienen commits nuevos. Elige merge o rebase.
+problem-dirty = Tienes cambios sin guardar. Haz commit o guárdalos en un stash primero.
+problem-detached = No estás en ninguna rama. Cambia a una rama primero.
+files-affected = Archivos:
+show-raw = Ver el texto original de git
+hide-raw = Ocultar el texto original
+
+## Paleta de comandos
+palette-placeholder = Busca una acción, rama o commit…
+palette-branches-placeholder = Cambiar a la rama…
+palette-actions = Acciones
+palette-branches = Ramas
+palette-commits = Commits
+palette-empty = Nada coincide.
+action-stage-all = Preparar todo
+action-commit = Hacer commit
+action-amend = Corregir el último commit
+action-discard = Descartar los cambios elegidos
+action-new-branch = Crear rama…
+action-switch-branch = Cambiar de rama…
+action-show-changes = Ver cambios sin guardar
+action-search = Buscar commits
+action-reload = Recargar
+action-shortcuts = Lista de atajos
+palette-merge-placeholder = Mezclar en la rama actual la rama…
+palette-rebase-placeholder = Rebase de la rama actual sobre…
+palette-compare-placeholder = Comparar la rama actual con…
+action-fetch = Traer
+action-pull = Bajar
+action-push = Subir
+action-push-tags = Subir etiquetas
+action-merge = Mezclar una rama en la actual…
+action-rebase = Rebase de la actual sobre una rama…
+action-compare = Comparar ramas…
+action-stash = Guardar cambios en un stash
+action-conflicts = Ver conflictos
+
+## Atajos de teclado
+shortcuts-title = Atajos de teclado
+shortcuts-general = General
+shortcuts-navigation = Navegación
+shortcuts-changes = Cambios y commit
+shortcuts-branches = Ramas
+sc-open = Abrir repo o carpeta
+sc-new-tab = Nueva pestaña
+sc-close-tab = Cerrar pestaña
+sc-next-tab = Pestaña siguiente / anterior
+sc-goto-tab = Ir a la pestaña N (1 a 9)
+sc-palette = Paleta de comandos
+sc-shortcuts = Lista de atajos
+sc-reload = Recargar
+sc-sections = Cambios, Ramas, Pull requests, Stash (1 a 4)
+sc-move = Moverse por commits o archivos
+sc-open-item = Abrir detalle
+sc-close-panel = Cerrar panel
+sc-search = Buscar commits
+sc-toggle-stage = Preparar o quitar el archivo o bloque elegido
+sc-stage-all = Preparar todo
+sc-commit = Hacer commit
+sc-amend = Corregir el último commit (dos veces: revisar y confirmar)
+sc-discard = Descartar cambios del archivo o bloque (pide confirmación)
+sc-switch-branch = Cambiar de rama
+sc-new-branch = Crear rama
+shortcuts-conflicts = Conflictos
+sc-fetch = Traer (fetch)
+sc-pull = Bajar (pull)
+sc-push = Subir (push)
+sc-stash = Guardar stash
+sc-conflict-move = Conflicto anterior / siguiente
+sc-use-mine = Usar lo mío
+sc-use-theirs = Usar lo de ellos
+sc-use-both = Usar ambos
+tag-push = Subir la etiqueta
+
+## Sincronizar (traer, bajar, subir)
+fetch-tip = Traer commits y ramas nuevas del remoto (no cambia nada tuyo)
+pull-tip = Bajar a esta rama los commits nuevos de su remoto
+push-tip = Subir al remoto tus commits nuevos de esta rama
+fetch-all-tip = Traer todos los repos del proyecto
+busy-fetch = Trayendo…
+busy-pull = Bajando…
+busy-push = Subiendo…
+busy-merge = Mezclando…
+busy-rebase = Haciendo rebase…
+busy-continue = Terminando…
+busy-abort = Cancelando…
+fetch-nothing = No había nada nuevo en el remoto.
+fetch-done = { $count ->
+    [one] Traído: 1 rama o etiqueta nueva o movida
+   *[other] Traído: { $count } ramas o etiquetas nuevas o movidas
+}{ $removed ->
+    [0] .
+    [one] , y se quitó 1 rama que ya no existe en el remoto.
+   *[other] , y se quitaron { $removed } ramas que ya no existen en el remoto.
+}
+fetch-row-waiting = Esperando para traer…
+fetch-row-nothing = Traído: nada nuevo
+fetch-row-done = { $count ->
+    [one] Traído: 1 rama o etiqueta nueva o movida
+   *[other] Traído: { $count } ramas o etiquetas nuevas o movidas
+}
+fetch-row-no-remote = No tiene remoto
+fetch-row-auth = No se pudo entrar al servidor
+fetch-row-network = No se pudo llegar al servidor
+fetch-row-not-found = No se encontró el repositorio remoto
+fetch-row-failed = No se pudo traer
+pull-up-to-date = Ya estabas al día con el remoto.
+pull-done = { $count ->
+    [one] Se bajó 1 commit de { $from }.
+   *[other] Se bajaron { $count } commits de { $from }.
+}
+pull-diverged-title = Los dos lados tienen commits nuevos
+pull-diverged-body = Tu rama y el remoto tienen commits que el otro no tiene, y tu configuración de git no dice cómo juntarlos. Merge conserva las dos historias con un commit de merge; rebase rehace tus commits encima de los del remoto. Si no estás seguro, elige merge. (Para decidirlo de una vez: git config --global pull.rebase false, o true.)
+pull-merge = Merge
+pull-rebase = Rebase
+push-nothing = Nada que subir: { $target } ya tiene todos tus commits.
+push-done = { $count ->
+    [0] Subido a { $target }.
+    [one] Se subió 1 commit a { $target }.
+   *[other] Se subieron { $count } commits a { $target }.
+}
+push-tags-done = Etiquetas subidas a { $remote }.
+push-tag-done = Etiqueta { $name } subida a { $remote }.
+push-rejected-title = El remoto tiene commits que tú no tienes
+push-rejected-body = Alguien subió cambios a esta rama desde tu último pull, así que el remoto rechazó tus commits (Rumbo nunca sobrescribe el remoto). Baja esos cambios primero y vuelve a subir.
+pull-first = Bajar ahora
+publish = Publicar
+publish-title = ¿Publicar { $branch } en { $remote }?
+publish-body = { $branch } todavía no existe en { $remote }. Se creará allí { $count ->
+    [0] en tu commit actual
+    [one] con tu commit nuevo
+   *[other] con tus { $count } commits nuevos
+}, y quedará conectada para los próximos push y pull.
+
+## Merge y rebase
+merge = Mezclar
+rebase = Hacer rebase
+branch-merge-into = Mezclar en { $current }
+branch-rebase-onto = Rebase de { $current } sobre esta
+branch-compare = Comparar con la actual
+branch-compare-other = Comparar con otra rama…
+merge-title = ¿Mezclar { $name } en { $current }?
+merge-body = Los commits de { $name } que { $current } no tiene entran en { $current }. Si los dos cambiaron las mismas líneas, Rumbo te muestra los conflictos para que elijas qué queda, y puedes cancelar el merge hasta terminarlo.
+rebase-title = ¿Rebase de { $current } sobre { $name }?
+rebase-body = Tus commits de { $current } que { $name } no tiene se rehacen, uno por uno, encima de { $name }. Quedan con ids nuevos: si ya los subiste, mejor usa merge. Si hay conflictos los resuelves commit por commit, y puedes cancelar el rebase hasta terminarlo.
+merge-done = Se mezcló { $name } en { $current }.
+merge-up-to-date = { $current } ya tenía todo lo de { $name }.
+rebase-done = { $current } ahora está encima de { $name }.
+rebase-up-to-date = { $current } ya estaba encima de { $name }.
+error-title-fetch = No se pudo traer
+error-title-pull = No se pudo bajar
+error-title-push = No se pudo subir
+error-title-merge = No se pudo mezclar
+error-title-rebase = No se pudo hacer el rebase
+error-title-continue = No se pudo terminar
+error-title-abort = No se pudo cancelar
+error-title-conflict = No se pudo guardar la resolución
+error-title-stash = No se pudo completar la operación con el stash
+stopped-with-conflicts = { $count ->
+    [one] Se detuvo con conflictos en 1 archivo. Elige qué queda.
+   *[other] Se detuvo con conflictos en { $count } archivos. Elige qué queda.
+}
+
+## Conflictos
+banner-merge = Merge en curso: mezclando { $name }
+banner-merge-remote = Pull en curso: mezclando { $name } del remoto
+conflict-remote-branch = { $name } (remoto)
+banner-rebase = Rebase en curso: { $name }
+banner-cherry-pick = Cherry-pick en curso
+banner-revert = Revert en curso
+banner-stash = Conflictos al aplicar un stash
+banner-conflicts = { $count ->
+    [one] 1 archivo con conflictos
+   *[other] { $count } archivos con conflictos
+}
+banner-ready-merge = No quedan conflictos: termina el merge para crear su commit.
+banner-ready-rebase = No quedan conflictos: sigue con el rebase.
+banner-ready-cherry-pick = No quedan conflictos: sigue con el cherry-pick.
+banner-ready-revert = No quedan conflictos: sigue con el revert.
+banner-ready-stash = No quedan conflictos.
+banner-resolve = Resolver conflictos
+continue-merge = Terminar el merge
+continue-rebase = Seguir con el rebase
+continue-cherry-pick = Seguir con el cherry-pick
+continue-revert = Seguir con el revert
+continue-stash = Listo
+abort-merge = Cancelar el merge
+abort-rebase = Cancelar el rebase
+abort-cherry-pick = Cancelar el cherry-pick
+abort-revert = Cancelar el revert
+abort-stash = Deshacer los cambios del stash
+abort-merge-title = ¿Cancelar el merge?
+abort-merge-body = Todo vuelve a como estaba antes de empezar el merge. Se pierden los conflictos que ya resolviste.
+abort-rebase-title = ¿Cancelar el rebase?
+abort-rebase-body = Tu rama vuelve a como estaba antes de empezar el rebase. Se pierden los conflictos que ya resolviste.
+abort-cherry-pick-title = ¿Cancelar el cherry-pick?
+abort-cherry-pick-body = Todo vuelve a como estaba antes de empezar el cherry-pick.
+abort-revert-title = ¿Cancelar el revert?
+abort-revert-body = Todo vuelve a como estaba antes de empezar el revert.
+abort-stash-title = ¿Deshacer los cambios del stash?
+abort-stash-body = Los archivos con conflictos vuelven al último commit y se pierde lo que resolviste. El stash sigue guardado, así que puedes aplicarlo otra vez.
+finished-merge = Merge terminado.
+finished-rebase = Rebase terminado.
+finished-cherry-pick = Cherry-pick terminado.
+finished-revert = Revert terminado.
+finished-stash = Conflictos resueltos.
+aborted-merge = Merge cancelado: todo está como antes.
+aborted-rebase = Rebase cancelado: tu rama está como antes.
+aborted-cherry-pick = Cherry-pick cancelado.
+aborted-revert = Revert cancelado.
+aborted-stash = Se deshicieron los cambios del stash; el stash sigue guardado.
+conflicts-title = Conflictos
+conflicts-files-left = { $count ->
+    [one] Queda 1 archivo con conflictos
+   *[other] Quedan { $count } archivos con conflictos
+}
+conflicts-none-left = No quedan conflictos
+conflict-pick-file = Elige un archivo con conflictos.
+conflict-block = Conflicto { $n } de { $total }
+conflict-pending-blocks = { $count ->
+    [0] Los { $total } están resueltos
+    [one] Queda 1 de { $total } en este archivo
+   *[other] Quedan { $count } de { $total } en este archivo
+}
+conflict-mine = Lo mío
+conflict-theirs = Lo de ellos
+conflict-use-mine = Usar lo mío
+conflict-use-theirs = Usar lo de ellos
+conflict-use-both = Usar ambos
+conflict-edit = Editar a mano
+conflict-edit-file = Editar el archivo entero
+conflict-whole-mine = Usar mi versión completa
+conflict-whole-theirs = Usar la versión de ellos
+conflict-mark-resolved = Marcar como resuelto
+conflict-resolved = Resuelto
+conflict-undo = Deshacer
+conflict-side-empty = (nada)
+conflict-your-commit = tu commit
+conflict-onto = la rama de abajo
+conflict-folder = tu carpeta
+conflict-stash = el stash
+conflict-no-markers = Este archivo no tiene marcas de conflicto: puede ser binario, o uno de los lados lo borró. Quédate con la versión de un lado, o edítalo fuera de Rumbo y márcalo como resuelto.
+conflict-file-resolved = { $name } resuelto.
+conflict-edit-block-title = Editar el conflicto { $n }
+conflict-edit-file-title = Editar { $name }
+conflict-edit-block-hint = Escribe cómo debe quedar esta parte. Abajo están los dos lados para partir.
+conflict-edit-file-hint = Quita las marcas <<<<<<<, ======= y >>>>>>> al terminar; cuando no quede ninguna, el archivo cuenta como resuelto.
+conflict-keys = { $move } moverse · { $pick } mío, de ellos, ambos
+save = Guardar
+
+## Stash
+stash-empty = No hay stashes guardados.
+stash-save-title = Guardar cambios en un stash
+stash-save-context = Tus cambios sin guardar se apartan y la carpeta vuelve al último commit. Aplica el stash más tarde para recuperarlos.
+stash-message = Mensaje (opcional)
+stash-untracked = Incluir archivos nuevos
+stash-save = Guardar en stash
+stash-saved = Cambios guardados en un stash.
+stash-nothing = No hay cambios para guardar.
+stash-apply = Aplicar
+stash-pop = Aplicar y borrar
+stash-view = Ver cambios
+stash-drop = Borrar…
+stash-drop-title = ¿Borrar el stash «{ $name }»?
+stash-drop-body = Sus cambios se pierden para siempre.
+stash-applied = Stash aplicado; sigue guardado.
+stash-popped = Stash aplicado y borrado.
+stash-dropped = Stash borrado.
+
+## Comparar y historial de un archivo
+compare-title = Comparar ramas
+compare-pick = Elige una rama
+compare-pick-both = Elige dos ramas para comparar.
+compare-swap = Invertir
+compare-summary = { $a } tiene { $ahead } commits que { $b } no tiene; { $b } tiene { $behind } que { $a } no tiene.
+compare-only = Solo en { $name } · { $count }
+compare-none = Ninguno.
+compare-files = Archivos distintos · { $count }
+compare-same-files = Los archivos son iguales.
+file-history = Historial del archivo
+history-title = Historial de { $name }
+history-count = { $count ->
+    [one] 1 commit lo cambió
+   *[other] { $count } commits lo cambiaron
+}
+history-empty = Ningún commit cambió este archivo todavía.
+
+## Pull requests (GitHub con gh, GitLab con glab)
+action-show-prs = Ver pull requests
+action-create-pr = Crear pull request…
+pr-filter-open = Abiertos
+pr-filter-mine = Míos
+pr-refresh = Actualizar pull requests
+pr-none-open = No hay pull requests abiertos.
+pr-none-mine = No tienes pull requests abiertos.
+prs-no-remote = Este repositorio no tiene remoto, así que no tiene pull requests.
+prs-not-forge = El remoto ({ $host }) no está en GitHub ni en GitLab. Los pull requests funcionan solo con GitHub y GitLab.
+prs-not-installed = Para ver los pull requests de { $forge }, instala { $tool } ({ $url }) e inicia sesión una vez en una terminal:
+prs-not-logged-in = { $tool } está instalado pero sin sesión en { $host }. Ejecuta esto una vez en una terminal y luego actualiza:
+pr-state-open = Abierto
+pr-state-draft = Borrador
+pr-state-closed = Cerrado
+pr-state-merged = Mezclado
+pr-checks-passing = Verificaciones correctas
+pr-checks-failing = Verificaciones fallidas
+pr-checks-pending = Verificaciones en curso
+pr-review-approved = Aprobado
+pr-review-changes = Piden cambios
+pr-review-required = Falta revisión
+pr-approvals = { $count ->
+    [one] 1 aprobación
+   *[other] { $count } aprobaciones
+}
+pr-opened-by = Abierto por { $author } { $when }
+pr-open-browser = Abrir en el navegador
+pr-checkout = Cambiar a esta rama
+pr-checkout-tip = Cambiar a { $branch } aquí, igual que al cambiar de rama
+pr-tab-description = Descripción
+pr-tab-commits = Commits ({ $count })
+pr-tab-files = Archivos ({ $count })
+pr-no-description = Sin descripción.
+pr-no-commits = Sin commits.
+pr-no-files = Sin archivos cambiados.
+pr-commits-hint = Haz clic en un commit para encontrarlo en el grafo (si ya lo trajiste).
+busy-checkout = Cambiando de rama…
+busy-create-pr = Creando…
+pr-checked-out = Ahora estás en { $branch }
+pr-checked-out-carry = Ahora estás en { $branch } (tus cambios sin guardar vinieron contigo)
+error-title-pr-checkout = No se pudo cambiar a #{ $number }
+pr-create-title = Crear pull request
+mr-create-title = Crear merge request
+pr-publish-first-title = ¿Publicar la rama primero?
+pr-publish-first-body = { $branch } todavía no está en { $remote }. Un pull request necesita la rama allí, así que primero se publicará.
+pr-publish-and-continue = Publicar y seguir
+pr-push-first-title = ¿Subir tus commits primero?
+pr-push-first-body = { $count ->
+    [one] 1 commit todavía no está
+   *[other] { $count } commits todavía no están
+} en { $target }, así que el pull request no { $count ->
+    [one] lo incluiría
+   *[other] los incluiría
+}.
+pr-push-and-continue = Subir y seguir
+pr-continue-without-push = Seguir sin subir
+pr-form-from = Desde
+pr-form-title = Título
+pr-form-title-placeholder = Qué hace este cambio
+pr-form-body = Descripción
+pr-form-body-placeholder = Por qué, qué cambió, cómo probarlo (Markdown)
+pr-form-draft = Crear como borrador
+pr-form-note = Va hacia { $base }. Revisores, etiquetas y lo demás se pueden poner en la web.
+pr-form-create = Crear
+pr-form-title-empty = Escribe un título.
+pr-form-same-branch = Elige una rama base distinta de la actual.
+pr-created = Pull request #{ $number } creado
+mr-created = Merge request !{ $number } creado
+pr-created-no-number = Pull request creado
+mr-created-no-number = Merge request creado
+pr-create-failed = No se pudo crear el pull request
+mr-create-failed = No se pudo crear el merge request
+forge-not-installed = { $tool } no está instalado. Descárgalo de { $url } e inicia sesión una vez en una terminal.
+forge-not-logged-in = { $tool } no tiene sesión iniciada, o se venció. Ejecuta esto en una terminal y vuelve a intentarlo:
+forge-network = No se pudo conectar con { $forge }. Revisa tu conexión a internet y vuelve a intentarlo.
+forge-no-permission = Tu cuenta no tiene permiso para hacer esto en este repositorio.
+forge-not-found = No se encontró. Puede que lo hayan borrado o que tu cuenta no pueda verlo.
+forge-already-exists = Ya existe un pull request para esta rama.
+forge-not-pushed = La rama no está en el remoto, o no tiene nada nuevo respecto a la rama base.
+forge-unknown = { $tool } no pudo hacerlo. Su propio mensaje está abajo.
+pr-open-existing = Abrir el que ya existe
+show-raw-tool = Ver el mensaje original de la herramienta
+hide-raw-tool = Ocultar el mensaje original
+
+## Columna de ramas y arrastrar y soltar
+label-tag = Etiqueta
+label-current = Rama actual
+label-local = En este computador
+label-remote = En { $remote } · { $host }
+label-remote-only = Solo en el remoto
+remote-local-folder = carpeta local
+dnd-merge = Mezclar { $name } en { $target }
+dnd-merge-switch = Cambiar a { $target } y mezclar { $name } ahí
+dnd-rebase = Rebase de { $name } sobre { $target }
+dnd-rebase-switch = Cambiar a { $name } y hacer rebase sobre { $target }
+dnd-compare = Comparar { $name } con { $target }
+dnd-create-pr = Crear pull request de { $name }
+dnd-pr-switch-body = Para crear el pull request, Rumbo primero cambia a { $name } (tus cambios sin guardar viajan contigo si no chocan). Después revisa si la rama está en el remoto.
+dnd-switch-and-continue = Cambiar y seguir
+switch-first = Rumbo primero cambia a { $name }; si tus cambios sin guardar chocan con esa rama, no cambia y te avisa.
+
+## Diferencias grandes y edición
+diff-changes-only = Solo cambios
+diff-whole-file = Archivo completo
+diff-expand = Agrandar diferencias
+diff-shrink = Volver al tamaño normal
+edit-block = Editar este bloque
+edit-block-title = Editando el bloque { $number } · líneas { $from }–{ $to }
+edit-block-hint = Cambia el bloque como quieras y guarda. Lo que quede reemplaza esas líneas del archivo.
+edit-cancel = Cancelar edición
+edit-save = Guardar
+edit-save-tip = Guardar el archivo ({ $keys })
+edit-unsaved = Sin guardar
+edit-saved = Guardado { $file }
+edit-save-failed = No se pudo guardar
+edit-binary = Este archivo no es texto: no se puede editar aquí.
+edit-not-utf8 = Este archivo no está en UTF-8: Rumbo no lo edita para no cambiar su codificación.
+edit-too-large = El archivo es muy grande para editarlo aquí ({ $size } MB).
+edit-missing = El archivo ya no está en la carpeta.
+edit-changed = El archivo cambió desde que lo abriste: el bloque ya no está igual. Vuelve a abrirlo e inténtalo otra vez.
+edit-io = No se pudo leer o escribir el archivo: { $error }
+unsaved-title = Tienes cambios sin guardar en { $file }
+unsaved-body = Si sigues sin guardar, se pierden. ¿Qué hago?
+unsaved-discard = Descartar
+unsaved-save = Guardar
+unsaved-close-body = Cerrar la pestaña descarta lo que no guardaste.
+unsaved-close = Cerrar igual
+sc-expand-diff = Agrandar o achicar las diferencias
+sc-save = Guardar el archivo que editas
+action-expand-diff = Agrandar diferencias
+action-save = Guardar archivo
