@@ -1,0 +1,25 @@
+{
+  "id": 9000,
+  "iid": 6,
+  "project_id": 555,
+  "title": "Fix crash when opening an empty folder",
+  "description": "Opening a folder without commits crashed.\n\n1. Check for an empty history\n2. Show the start screen instead",
+  "state": "opened",
+  "created_at": "2026-12-09T08:00:00.000Z",
+  "updated_at": "2026-12-10T09:00:00.000Z",
+  "target_branch": "main",
+  "source_branch": "fix/crash-on-open",
+  "author": {
+    "id": 12,
+    "username": "pablo-m",
+    "name": "Pablo M."
+  },
+  "draft": false,
+  "detailed_merge_status": "not_approved",
+  "pipeline": {
+    "id": 2,
+    "status": "failed"
+  },
+  "web_url": "https://gitlab.com/example/group/demo/-/merge_requests/6",
+  "approved_by": []
+}

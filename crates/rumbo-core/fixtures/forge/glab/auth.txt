@@ -1,0 +1,11 @@
+gitlab.com
+  ✓ Logged in to gitlab.com as ana-dev (/home/user/.config/glab-cli/config.yml)
+  ✓ Git operations for gitlab.com configured to use ssh protocol.
+  ✓ API calls for gitlab.com are made over https protocol
+  ✓ REST API Endpoint: https://gitlab.com/api/v4/
+  ✓ GraphQL Endpoint: https://gitlab.com/api/graphql/
+  ✓ Token: **************************
+gitlab.example.org
+  x gitlab.example.org: API call failed: GET https://gitlab.example.org/api/v4/user: 401 {message: 401 Unauthorized}
+  ✓ Git operations for gitlab.example.org configured to use https protocol.
+  ! No token provided

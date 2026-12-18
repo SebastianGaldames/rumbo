@@ -1,0 +1,12 @@
+diff --git a/src/open.rs b/src/open.rs
+index 6666666..7777777 100644
+--- a/src/open.rs
++++ b/src/open.rs
+@@ -10,7 +10,10 @@ pub fn open(path: &Path) -> Result<Repo, Error> {
+     let repo = read(path)?;
+-    let head = repo.head().unwrap();
++    let Some(head) = repo.head() else {
++        return Ok(Repo::empty(path));
++    };
+     Ok(Repo::new(path, head))
+ }

@@ -1,0 +1,4 @@
+[
+  {"id": "c0ffee0000000000000000000000000000000002", "short_id": "c0ffee0", "title": "Show the start screen for empty repos", "author_name": "Pablo M.", "authored_date": "2026-12-10T08:50:00.000Z", "created_at": "2026-12-10T08:50:00.000Z", "message": "Show the start screen for empty repos\n"},
+  {"id": "c0ffee0000000000000000000000000000000001", "short_id": "c0ffee0", "title": "Check for an empty history", "author_name": "Pablo M.", "authored_date": "2026-12-09T07:55:00.000Z", "created_at": "2026-12-09T07:55:00.000Z", "message": "Check for an empty history\n"}
+]

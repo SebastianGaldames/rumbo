@@ -1,0 +1,55 @@
+{
+  "author": {
+    "id": "U_2",
+    "is_bot": false,
+    "login": "maria-r",
+    "name": "Mar\u00c3\u00ada R."
+  },
+  "baseRefName": "main",
+  "createdAt": "2026-12-11T15:30:00Z",
+  "headRefName": "feature/login",
+  "isDraft": false,
+  "number": 41,
+  "reviewDecision": "CHANGES_REQUESTED",
+  "state": "OPEN",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "conclusion": "FAILURE",
+      "name": "lint",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "ci/coverage",
+      "state": "SUCCESS",
+      "targetUrl": "https://ci.example.com/1"
+    }
+  ],
+  "title": "Login form with remember-me option",
+  "updatedAt": "2026-12-15T18:44:10Z",
+  "url": "https://github.com/example/demo/pull/41",
+  "body": "Adds a login form.\n\nStill missing: error messages for a locked account.",
+  "commits": [
+    {
+      "authoredDate": "2026-12-11T15:00:00Z",
+      "authors": [
+        {
+          "login": "maria-r",
+          "name": "Mar\u00eda R."
+        }
+      ],
+      "messageHeadline": "Login form",
+      "oid": "aaaa000000000000000000000000000000000001"
+    }
+  ],
+  "latestReviews": [
+    {
+      "author": {
+        "login": "octo-dev"
+      },
+      "state": "CHANGES_REQUESTED"
+    }
+  ]
+}

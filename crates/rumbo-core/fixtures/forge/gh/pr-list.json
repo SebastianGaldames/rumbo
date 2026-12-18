@@ -1,0 +1,66 @@
+[
+  {
+    "author": {"id": "U_1", "is_bot": false, "login": "octo-dev", "name": "Octo Dev"},
+    "baseRefName": "main",
+    "createdAt": "2026-12-14T09:12:40Z",
+    "headRefName": "feature/dark-mode",
+    "isDraft": false,
+    "number": 42,
+    "reviewDecision": "APPROVED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {"__typename": "CheckRun", "completedAt": "2026-12-16T10:02:11Z", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/example/demo/actions/runs/1/job/1", "name": "test (ubuntu-latest)", "startedAt": "2026-12-16T09:58:00Z", "status": "COMPLETED", "workflowName": "CI"},
+      {"__typename": "CheckRun", "completedAt": "2026-12-16T10:04:40Z", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/example/demo/actions/runs/1/job/2", "name": "test (windows-latest)", "startedAt": "2026-12-16T09:58:00Z", "status": "COMPLETED", "workflowName": "CI"}
+    ],
+    "title": "Dark mode for the graph and panels",
+    "updatedAt": "2026-12-16T10:05:02Z",
+    "url": "https://github.com/example/demo/pull/42"
+  },
+  {
+    "author": {"id": "U_2", "is_bot": false, "login": "maria-r", "name": "María R."},
+    "baseRefName": "main",
+    "createdAt": "2026-12-11T15:30:00Z",
+    "headRefName": "feature/login",
+    "isDraft": false,
+    "number": 41,
+    "reviewDecision": "CHANGES_REQUESTED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {"__typename": "CheckRun", "conclusion": "FAILURE", "name": "lint", "status": "COMPLETED", "workflowName": "CI"},
+      {"__typename": "StatusContext", "context": "ci/coverage", "state": "SUCCESS", "targetUrl": "https://ci.example.com/1"}
+    ],
+    "title": "Login form with remember-me option",
+    "updatedAt": "2026-12-15T18:44:10Z",
+    "url": "https://github.com/example/demo/pull/41"
+  },
+  {
+    "author": {"id": "U_3", "is_bot": false, "login": "lee-k", "name": ""},
+    "baseRefName": "main",
+    "createdAt": "2026-12-17T08:00:00Z",
+    "headRefName": "experiment/fast-diff",
+    "isDraft": true,
+    "number": 43,
+    "reviewDecision": "",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {"__typename": "CheckRun", "conclusion": "", "name": "test (ubuntu-latest)", "status": "IN_PROGRESS", "workflowName": "CI"}
+    ],
+    "title": "Try a faster word diff",
+    "updatedAt": "2026-12-17T08:20:00Z",
+    "url": "https://github.com/example/demo/pull/43"
+  },
+  {
+    "author": {"id": "U_4", "is_bot": true, "login": "app/dependabot", "name": ""},
+    "baseRefName": "main",
+    "createdAt": "2026-12-02T04:00:00Z",
+    "headRefName": "dependabot/cargo/similar-2.7.0",
+    "isDraft": false,
+    "number": 38,
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [],
+    "title": "Bump similar from 2.6.0 to 2.7.0",
+    "updatedAt": "2026-12-02T04:00:00Z",
+    "url": "https://github.com/example/demo/pull/38"
+  }
+]

@@ -1,0 +1,248 @@
+//! Running `gh` and `glab`: without prompts, pagers, colors or update
+//! checks, and with no console window. Or, for tests and screenshots, a
+//! fake that answers from recorded files.
+//!
+//! # The fake (`RUMBO_FORGE_FAKE=<folder>`)
+//!
+//! The folder has a `gh` and/or a `glab` subfolder; a missing one means
+//! "not installed". Inside:
+//!
+//! | Command | `gh/` | `glab/` |
+//! | --- | --- | --- |
+//! | auth status | `auth.json` (`gh auth status --json hosts`) | `auth.txt` (`glab auth status`) |
+//! | list open | `pr-list.json` | `mr-list.json` |
+//! | list mine | `pr-list-mine.json` | `mr-list-mine.json` |
+//! | view N | `pr-view-N.json` | `mr-view-N.json` |
+//! | diff N | `pr-diff-N.diff` | `mr-diff-N.diff` |
+//! | commits of N | (in the view) | `mr-commits-N.json` |
+//!
+//! A missing auth file means "not logged in". Creating appends the
+//! arguments to `created.log` and answers with a new address (or fails with
+//! the text of `create-error.txt` when that file exists). Checking out
+//! switches to the pull request's branch with the real `git` (creating it
+//! from the current commit when it does not exist), so local safety checks
+//! still apply. Nothing touches the network.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use super::Kind;
+use crate::write::Output;
+
+/// How `gh` and `glab` are reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Runner {
+    /// The installed tools.
+    Real,
+    /// Recorded answers in a folder (see the module docs).
+    Fake(PathBuf),
+}
+
+impl Runner {
+    /// The fake when `RUMBO_FORGE_FAKE` names a folder, else the real tools.
+    pub fn from_env() -> Self {
+        match std::env::var_os("RUMBO_FORGE_FAKE") {
+            Some(dir) if !dir.is_empty() => Runner::Fake(PathBuf::from(dir)),
+            _ => Runner::Real,
+        }
+    }
+
+    /// Runs the tool for `kind` in `repo`. `Err` holds why it could not
+    /// start (not installed, for example).
+    pub fn run(&self, kind: Kind, repo: &Path, args: &[String]) -> Result<Output, String> {
+        match self {
+            Runner::Real => real(kind, repo, args),
+            Runner::Fake(dir) => fake(dir, kind, repo, args),
+        }
+    }
+}
+
+fn real(kind: Kind, repo: &Path, args: &[String]) -> Result<Output, String> {
+    let tool = kind.tool();
+    let mut cmd = Command::new(tool);
+    cmd.args(args)
+        .current_dir(repo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Never wait for input nobody can see.
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_PROMPT", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // No pagers, colors, spinners or update checks.
+        .env("GH_PAGER", "")
+        .env("GLAB_PAGER", "")
+        .env("PAGER", "")
+        .env("NO_COLOR", "1")
+        .env("CLICOLOR", "0")
+        .env("GH_SPINNER_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GLAB_CHECK_UPDATE", "false")
+        .env("GLAB_SEND_TELEMETRY", "false");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // CREATE_NO_WINDOW: no console window flashing over the app.
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd.output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("{tool}: executable file not found")
+        } else {
+            format!("{tool}: {e}")
+        }
+    })?;
+    Ok(Output {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+fn ok(stdout: String) -> Output {
+    Output {
+        success: true,
+        stdout,
+        stderr: String::new(),
+    }
+}
+
+fn fail(stderr: &str) -> Output {
+    Output {
+        success: false,
+        stdout: String::new(),
+        stderr: stderr.to_string(),
+    }
+}
+
+/// The value after `flag` in `args`.
+fn flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let i = args.iter().position(|a| a == flag)?;
+    args.get(i + 1).map(String::as_str)
+}
+
+fn fake(dir: &Path, kind: Kind, repo: &Path, args: &[String]) -> Result<Output, String> {
+    let tool = kind.tool();
+    let base = dir.join(tool);
+    if !base.is_dir() {
+        return Err(format!("{tool}: executable file not found"));
+    }
+    let read = |name: &str| std::fs::read_to_string(base.join(name)).ok();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let number = args
+        .iter()
+        .skip(2)
+        .find(|a| !a.is_empty() && a.chars().all(|c| c.is_ascii_digit()))
+        .cloned()
+        .unwrap_or_default();
+    let (item, prefix) = match kind {
+        Kind::GitHub => ("pr", "pr"),
+        Kind::GitLab => ("mr", "mr"),
+    };
+    let out = match words.as_slice() {
+        ["--version", ..] => ok(format!("{tool} version 0.0.0 (fake)\n")),
+        ["auth", "status", ..] => match (kind, read("auth.json"), read("auth.txt")) {
+            (Kind::GitHub, Some(json), _) => ok(json),
+            (Kind::GitLab, _, Some(text)) => Output {
+                success: true,
+                stdout: String::new(),
+                stderr: text,
+            },
+            (Kind::GitHub, None, _) => {
+                fail("You are not logged into any GitHub hosts. To log in, run: gh auth login\n")
+            }
+            (Kind::GitLab, _, None) => {
+                fail("No token found. Run glab auth login to authenticate.\n")
+            }
+        },
+        [i, "list", ..] if *i == item => {
+            let mine = args.iter().any(|a| a == "--author");
+            let name = if mine {
+                format!("{prefix}-list-mine.json")
+            } else {
+                format!("{prefix}-list.json")
+            };
+            ok(read(&name).unwrap_or_else(|| "[]".into()))
+        }
+        [i, "view", ..] if *i == item => match read(&format!("{prefix}-view-{number}.json")) {
+            Some(json) => ok(json),
+            None => fail(&format!(
+                "GraphQL: Could not resolve to a PullRequest with the number of {number}.\n"
+            )),
+        },
+        [i, "diff", ..] if *i == item => {
+            ok(read(&format!("{prefix}-diff-{number}.diff")).unwrap_or_default())
+        }
+        ["api", path, ..] => {
+            let n = path.split('/').rev().nth(1).unwrap_or_default().to_string();
+            ok(read(&format!("mr-commits-{n}.json")).unwrap_or_else(|| "[]".into()))
+        }
+        [i, "create", ..] if *i == item => {
+            if let Some(err) = read("create-error.txt") {
+                fail(&err)
+            } else {
+                let log = base.join("created.log");
+                let before = std::fs::read_to_string(&log).unwrap_or_default();
+                let count = before.lines().count() as u64;
+                let line = serde_json::to_string(args).unwrap_or_default();
+                std::fs::write(&log, format!("{before}{line}\n")).map_err(|e| e.to_string())?;
+                let repo_arg = flag(args, "-R").unwrap_or("example/demo");
+                let web = if repo_arg.starts_with("https://") {
+                    repo_arg.to_string()
+                } else if repo_arg.matches('/').count() >= 2 && kind == Kind::GitHub {
+                    format!("https://{repo_arg}")
+                } else {
+                    let host = match kind {
+                        Kind::GitHub => "github.com",
+                        Kind::GitLab => "gitlab.com",
+                    };
+                    format!("https://{host}/{repo_arg}")
+                };
+                let n = 100 + count + 1;
+                let url = match kind {
+                    Kind::GitHub => format!("{web}/pull/{n}"),
+                    Kind::GitLab => format!("{web}/-/merge_requests/{n}"),
+                };
+                ok(format!("{url}\n"))
+            }
+        }
+        [i, "checkout", ..] if *i == item => {
+            let view = read(&format!("{prefix}-view-{number}.json")).unwrap_or_default();
+            let value: serde_json::Value = serde_json::from_str(&view).unwrap_or_default();
+            let branch = value
+                .get("headRefName")
+                .or_else(|| value.get("source_branch"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            if branch.is_empty() {
+                fail(&format!("could not find pull request {number}\n"))
+            } else {
+                let exists = crate::write::run(
+                    repo,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        &format!("refs/heads/{branch}"),
+                    ],
+                )
+                .is_ok();
+                let result = if exists {
+                    crate::write::switch_branch(repo, &branch)
+                } else {
+                    crate::write::run_en(repo, &["switch", "-c", &branch]).map(drop)
+                };
+                match result {
+                    Ok(()) => ok(format!("Switched to branch '{branch}'\n")),
+                    Err(e) => fail(&e.to_string()),
+                }
+            }
+        }
+        _ => fail(&format!(
+            "fake {tool}: unknown command {}\n",
+            args.join(" ")
+        )),
+    };
+    Ok(out)
+}

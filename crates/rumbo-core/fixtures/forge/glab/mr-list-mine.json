@@ -1,0 +1,30 @@
+[
+  {
+    "id": 9001,
+    "iid": 7,
+    "project_id": 555,
+    "title": "Draft: Search commits by author",
+    "description": "Adds author search.",
+    "state": "opened",
+    "created_at": "2026-12-12T10:00:00.000Z",
+    "updated_at": "2026-12-16T12:30:15.512+01:00",
+    "target_branch": "main",
+    "source_branch": "feature/search-author",
+    "author": {
+      "id": 11,
+      "username": "ana-dev",
+      "name": "Ana Dev",
+      "state": "active",
+      "web_url": "https://gitlab.com/ana-dev"
+    },
+    "draft": true,
+    "work_in_progress": true,
+    "merge_status": "can_be_merged",
+    "detailed_merge_status": "draft_status",
+    "head_pipeline": {
+      "id": 1,
+      "status": "running"
+    },
+    "web_url": "https://gitlab.com/example/group/demo/-/merge_requests/7"
+  }
+]

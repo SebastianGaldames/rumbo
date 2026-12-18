@@ -1,0 +1,42 @@
+[
+  {
+    "author": {
+      "id": "U_1",
+      "is_bot": false,
+      "login": "octo-dev",
+      "name": "Octo Dev"
+    },
+    "baseRefName": "main",
+    "createdAt": "2026-12-14T09:12:40Z",
+    "headRefName": "feature/dark-mode",
+    "isDraft": false,
+    "number": 42,
+    "reviewDecision": "APPROVED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-12-16T10:02:11Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/example/demo/actions/runs/1/job/1",
+        "name": "test (ubuntu-latest)",
+        "startedAt": "2026-12-16T09:58:00Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      },
+      {
+        "__typename": "CheckRun",
+        "completedAt": "2026-12-16T10:04:40Z",
+        "conclusion": "SUCCESS",
+        "detailsUrl": "https://github.com/example/demo/actions/runs/1/job/2",
+        "name": "test (windows-latest)",
+        "startedAt": "2026-12-16T09:58:00Z",
+        "status": "COMPLETED",
+        "workflowName": "CI"
+      }
+    ],
+    "title": "Dark mode for the graph and panels",
+    "updatedAt": "2026-12-16T10:05:02Z",
+    "url": "https://github.com/example/demo/pull/42"
+  }
+]

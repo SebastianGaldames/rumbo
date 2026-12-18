@@ -1,0 +1,44 @@
+//! Repository models and Git access for Rumbo. No UI code lives here, so
+//! everything can be tested without opening a window.
+//!
+//! - [`read`]: reads history, branches, status and diffs with `gix`.
+//! - [`write`]: runs the installed `git` executable (stage, commit, branches,
+//!   tags).
+//! - [`sync`]: fetch, pull and push through `git` (its credentials and SSH).
+//! - [`merge`]: merge, simple rebase, and finishing or cancelling an
+//!   operation stopped by conflicts.
+//! - [`conflict`]: conflict markers in a file, block by block.
+//! - [`stash`]: save, list, apply and drop stashes.
+//! - [`history`]: compare two branches; the history of one file.
+//! - [`patch`]: diffs of uncommitted files split into blocks to stage.
+//! - [`edit`]: editing an uncommitted file in place (line endings kept).
+//! - [`problem`]: recognizes git failures to explain them in plain words.
+//! - [`scan`]: finds repositories inside a folder (projects).
+//! - [`watch`]: notices outside changes so the view refreshes on its own.
+//! - [`forge`]: pull requests through `gh` and `glab` (list, view, create,
+//!   check out), using their existing logins.
+
+pub mod conflict;
+pub mod edit;
+mod error;
+pub mod forge;
+pub mod history;
+pub mod merge;
+mod model;
+pub mod patch;
+pub mod problem;
+pub mod read;
+pub mod scan;
+pub mod stash;
+pub mod sync;
+pub mod watch;
+pub mod write;
+
+#[cfg(test)]
+mod test_repo;
+
+pub use error::Error;
+pub use model::{
+    ChangeKind, Commit, CommitDetail, FileChange, FileDiff, Ref, RefKind, RepoSnapshot,
+    RepoSummary, WorkingChanges, branch_name,
+};
