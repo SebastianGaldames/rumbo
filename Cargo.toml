@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/SebastianGaldames/rumbo"
+
+[workspace.dependencies]
+rumbo-core = { path = "crates/rumbo-core" }
+rumbo-graph = { path = "crates/rumbo-graph" }
+rumbo-i18n = { path = "crates/rumbo-i18n" }
+rumbo-config = { path = "crates/rumbo-config" }
+rumbo-diff = { path = "crates/rumbo-diff" }
+gpui-kit = { version = "1", features = ["tree-sitter-rust", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-python", "tree-sitter-go", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-csharp", "tree-sitter-java", "tree-sitter-html", "tree-sitter-css", "tree-sitter-bash", "tree-sitter-toml", "tree-sitter-yaml", "tree-sitter-markdown", "tree-sitter-markdown-inline", "tree-sitter-sql", "tree-sitter-ruby", "tree-sitter-php", "tree-sitter-kotlin", "tree-sitter-swift"] }
+sys-locale = "0.3"
+fluent-bundle = "0.16"
+unic-langid = "0.9"
+similar = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+dirs = "6"
+gix = { version = "0.91", default-features = false, features = ["max-performance", "sha1", "basic", "status"] }
+notify = "9"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

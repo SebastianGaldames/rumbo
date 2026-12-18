@@ -1,0 +1,42 @@
+# Rumbo
+
+A lightweight, open-source desktop client for Git™ that makes branches and changes easy to see. No AI, no accounts, no telemetry: open a repository and work.
+
+*Un cliente de escritorio para Git, liviano y de código abierto, que hace fácil ver las ramas y los cambios.*
+
+> Status: early prototype. It opens repositories and folders of repositories (projects), draws the branch graph and shows commits and word-level diffs; it stages files or single blocks, commits and amends, and creates, switches, renames and deletes branches and tags, with a command palette (Ctrl/Cmd+K); it fetches, pulls and pushes through your own git setup (fetch every repository of a project at once), merges and rebases, resolves conflicts block by block (mine, theirs or both), keeps stashes, compares two branches and shows a file's history; it lists, shows, checks out and creates GitHub pull requests and GitLab merge requests through your installed `gh` or `glab` (Rumbo never sees your tokens). Branch names sit in their own column next to the graph, marked as on this computer, on the remote or both; drag a branch onto another to merge, rebase or compare (always after asking), or onto the pull requests section to open one. Diffs can be enlarged, show the whole file, and uncommitted files can be edited and saved right there (line endings kept). Nothing to install yet.
+
+![Rumbo showing the branch graph of a small repository](docs/screenshot.png)
+
+## Goals
+- Simple branch view: straight lanes, fixed colors, only the branches you care about, and plain-language status ("3 commits ahead of main").
+- Clear changes: word-level diffs, stage by file or hunk, compare two branches.
+- Light: small installer and low memory use.
+- Windows, macOS and Linux.
+
+## Build from source
+You need [Rust](https://rustup.rs) (latest stable) and Git. On Linux, also the libraries listed in [the CI workflow](.github/workflows/ci.yml).
+
+```sh
+cargo run -p rumbo -- <path-to-repo-or-folder>
+```
+
+A folder that is not a repository opens as a project: Rumbo finds the repositories inside it (up to two levels deep) and shows one tab per repository plus a summary.
+
+Run the tests with `cargo test --workspace`.
+
+The code is a Cargo workspace:
+
+| Crate | What it does |
+| --- | --- |
+| `rumbo` | The app: window and views, built with [GPUI](https://www.gpui.rs) via `gpui-kit`. |
+| `rumbo-core` | Repository models; reads with [`gix`](https://github.com/GitoxideLabs/gitoxide), writes through the installed `git`, watches for file changes; pull requests through `gh` and `glab`. |
+| `rumbo-graph` | Lane and color layout of the branch graph. |
+| `rumbo-diff` | Line and word diffs. |
+| `rumbo-i18n` | English and Spanish UI strings ([Fluent](https://projectfluent.org)). |
+| `rumbo-config` | Settings, projects and branch colors saved as TOML in the system config folder. |
+
+## License
+MIT. See [LICENSE](LICENSE).
+
+Git and the Git logo are trademarks of Software Freedom Conservancy. Rumbo is an independent project and is not affiliated with or endorsed by the Git project or Software Freedom Conservancy.

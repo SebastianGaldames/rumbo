@@ -1,0 +1,9 @@
+!.vscode/extensions.json
+*.log
+.DS_Store
+.env
+.env.*
+.idea/
+.vscode/*
+dist/
+target/
