@@ -46,6 +46,10 @@ pub enum Via {
 pub struct Account {
     pub login: String,
     pub via: Via,
+    /// `gh` signed in with a fine-grained token, which only reaches the
+    /// owner and repositories chosen when it was made: organizations can be
+    /// missing. Signing in again in the browser fixes it.
+    pub limited: bool,
 }
 
 /// What can connect right now.
@@ -131,6 +135,7 @@ pub fn connection_with(runner: &Runner) -> Connection {
             account: Some(Account {
                 login,
                 via: Via::Gh,
+                limited: gh_token_is_fine_grained(runner),
             }),
         };
     }
@@ -141,6 +146,7 @@ pub fn connection_with(runner: &Runner) -> Connection {
             Some(Account {
                 login,
                 via: Via::Token(token),
+                limited: false,
             })
         }),
         Runner::Fake(_) => None,
@@ -149,6 +155,26 @@ pub fn connection_with(runner: &Runner) -> Connection {
         gh_installed,
         account,
     }
+}
+
+/// Whether `gh`'s login for github.com is a fine-grained token. `gh auth
+/// status` shows only the token's prefix (`github_pat_****`); Rumbo never
+/// reads the token itself.
+fn gh_token_is_fine_grained(runner: &Runner) -> bool {
+    runner
+        .run(
+            Kind::GitHub,
+            &work_dir(),
+            &["auth", "status", "--hostname", HOST].map(String::from),
+        )
+        .is_ok_and(|out| token_line_is_fine_grained(&format!("{}\n{}", out.stdout, out.stderr)))
+}
+
+fn token_line_is_fine_grained(status: &str) -> bool {
+    status.lines().any(|l| {
+        l.trim_start_matches([' ', '-'])
+            .starts_with("Token: github_pat_")
+    })
 }
 
 fn entry(user: &str) -> Result<keyring::Entry, AccountError> {
@@ -188,6 +214,7 @@ pub fn save_token(token: &str) -> Result<Account, AccountError> {
     Ok(Account {
         login,
         via: Via::Token(token),
+        limited: false,
     })
 }
 
@@ -453,6 +480,44 @@ fn api_list(account: &Account, runner: &Runner, path: &str) -> Result<Vec<Value>
     }
 }
 
+/// The items of one page of an API list (no following of further pages:
+/// for lists that can be very long, such as a repository's commits).
+pub(crate) fn api_page(account: &Account, path: &str) -> Result<Vec<Value>, AccountError> {
+    match &account.via {
+        Via::Gh => {
+            let out = Runner::from_env()
+                .run(
+                    Kind::GitHub,
+                    &work_dir(),
+                    &["api".to_string(), path.to_string()],
+                )
+                .map_err(AccountError::Other)?;
+            if !out.success {
+                return Err(AccountError::Other(out.combined()));
+            }
+            Ok(json_stream(&out.stdout))
+        }
+        Via::Token(token) => {
+            let (value, _) = http_get(token, &format!("{API}/{path}"))?;
+            Ok(value.as_array().cloned().unwrap_or_default())
+        }
+    }
+}
+
+/// Downloads a public file (an avatar picture) without any login.
+pub(crate) fn download(url: &str) -> Result<Vec<u8>, AccountError> {
+    let mut response = agent().get(url).call().map_err(net)?;
+    if !response.status().is_success() {
+        return Err(AccountError::Other(format!("{url}: {}", response.status())));
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(2 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(net)
+}
+
 /// The items of one or more JSON arrays printed one after another (what
 /// `gh api --paginate` prints for lists).
 pub fn json_stream(text: &str) -> Vec<Value> {
@@ -466,26 +531,75 @@ pub fn json_stream(text: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The organizations the person belongs to.
+/// Repositories the person reaches as a member of an organization.
+const MEMBER_REPOS: &str = "user/repos?affiliation=organization_member&sort=pushed";
+
+/// The organizations the person belongs to. `user/orgs` leaves out the ones
+/// that limit which apps may see their members (common with `gh`'s
+/// login), so the owners of the person's organization repositories count
+/// too.
 pub fn orgs(account: &Account) -> Result<Vec<String>, AccountError> {
-    let mut names: Vec<String> = api_list(account, &Runner::from_env(), "user/orgs")?
+    orgs_with(account, &Runner::from_env())
+}
+
+fn orgs_with(account: &Account, runner: &Runner) -> Result<Vec<String>, AccountError> {
+    let listed = api_list(account, runner, "user/orgs").unwrap_or_default();
+    let mut names: Vec<String> = listed
         .iter()
         .filter_map(|o| o.get("login").and_then(Value::as_str).map(str::to_string))
         .collect();
+    for repo in api_list(account, runner, MEMBER_REPOS)? {
+        let owner = repo.get("owner");
+        let is_org =
+            owner.and_then(|o| o.get("type")).and_then(Value::as_str) == Some("Organization");
+        if let Some(login) = owner.and_then(|o| o.get("login")).and_then(Value::as_str)
+            && is_org
+            && !names.iter().any(|n| n.eq_ignore_ascii_case(login))
+        {
+            names.push(login.to_string());
+        }
+    }
     names.sort_by_key(|n| n.to_lowercase());
     Ok(names)
 }
 
 /// Repositories of the person, or of an organization, most recent first.
 pub fn repos(account: &Account, owner: &Owner) -> Result<Vec<RepoInfo>, AccountError> {
-    let path = match owner {
-        Owner::Me => "user/repos?affiliation=owner,collaborator&sort=pushed".to_string(),
-        Owner::Org(org) => format!("orgs/{org}/repos?sort=pushed"),
-    };
-    let mut repos: Vec<RepoInfo> = api_list(account, &Runner::from_env(), &path)?
+    repos_with(account, &Runner::from_env(), owner)
+}
+
+fn repos_with(
+    account: &Account,
+    runner: &Runner,
+    owner: &Owner,
+) -> Result<Vec<RepoInfo>, AccountError> {
+    let mut repos: Vec<RepoInfo> = match owner {
+        Owner::Me => api_list(
+            account,
+            runner,
+            "user/repos?affiliation=owner,collaborator&sort=pushed",
+        )?
         .iter()
         .filter_map(parse_repo)
-        .collect();
+        .collect(),
+        Owner::Org(org) => {
+            // The ones the person reaches as a member, plus the rest the
+            // organization shows (when it lets this login list them).
+            let mut found: Vec<RepoInfo> = api_list(account, runner, MEMBER_REPOS)?
+                .iter()
+                .filter_map(parse_repo)
+                .filter(|r| r.owner.eq_ignore_ascii_case(org))
+                .collect();
+            let listed = api_list(account, runner, &format!("orgs/{org}/repos?sort=pushed"))
+                .unwrap_or_default();
+            for r in listed.iter().filter_map(parse_repo) {
+                if !found.iter().any(|f| f.full_name == r.full_name) {
+                    found.push(r);
+                }
+            }
+            found
+        }
+    };
     repos.sort_by_key(|r| std::cmp::Reverse(r.pushed));
     Ok(repos)
 }
@@ -542,6 +656,13 @@ mod tests {
             None
         );
         assert_eq!(code_in("abcd-1234"), None);
+    }
+
+    #[test]
+    fn notices_a_fine_grained_gh_login() {
+        let status = "github.com\n  ✓ Logged in to github.com account octo (keyring)\n  - Token: github_pat_*****\n";
+        assert!(token_line_is_fine_grained(status));
+        assert!(!token_line_is_fine_grained("  - Token: gho_************\n"));
     }
 
     #[test]
@@ -603,6 +724,25 @@ mod tests {
         assert_eq!(account.via, Via::Gh);
         let orgs = api_list(&account, &runner, "user/orgs").unwrap();
         assert_eq!(orgs.len(), 2);
+
+        // An organization missing from `user/orgs` still shows up through
+        // the repositories the person reaches as a member.
+        std::fs::write(gh.join("api-user-orgs.json"), "[]").unwrap();
+        std::fs::write(
+            gh.join("api-user-repos.json"),
+            r#"[{"full_name":"acme/api","name":"api","owner":{"login":"acme","type":"Organization"},
+                 "clone_url":"https://github.com/acme/api.git","pushed_at":"2026-12-01T10:00:00Z"},
+                {"full_name":"octo/own","name":"own","owner":{"login":"octo","type":"User"},
+                 "clone_url":"https://github.com/octo/own.git"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            orgs_with(&account, &runner).unwrap(),
+            vec!["acme".to_string()]
+        );
+        let acme = repos_with(&account, &runner, &Owner::Org("acme".into())).unwrap();
+        assert_eq!(acme.len(), 1);
+        assert_eq!(acme[0].full_name, "acme/api");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -31,13 +31,31 @@ icon_assets!(
 pub struct AppAssets;
 
 /// The app icon (`assets/icon`), shown in the top bar.
-pub const APP_ICON: &str = "app/rumbo.png";
-const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/rumbo.png");
+/// The app icon in a few sizes, each drawn ahead of time so it stays sharp
+/// (scaling the large image down while drawing leaves jagged edges).
+/// Pick the one about twice the size it is shown at.
+pub const APP_ICON_SMALL: &str = "app/rumbo-48.png";
+pub const APP_ICON_MEDIUM: &str = "app/rumbo-64.png";
+pub const APP_ICON_LARGE: &str = "app/rumbo-128.png";
+const APP_ICONS: [(&str, &[u8]); 3] = [
+    (
+        APP_ICON_SMALL,
+        include_bytes!("../../../assets/icon/png/rumbo-48.png"),
+    ),
+    (
+        APP_ICON_MEDIUM,
+        include_bytes!("../../../assets/icon/png/rumbo-64.png"),
+    ),
+    (
+        APP_ICON_LARGE,
+        include_bytes!("../../../assets/icon/png/rumbo-128.png"),
+    ),
+];
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == APP_ICON {
-            return Ok(Some(Cow::Borrowed(APP_ICON_PNG)));
+        if let Some((_, bytes)) = APP_ICONS.iter().find(|(p, _)| *p == path) {
+            return Ok(Some(Cow::Borrowed(*bytes)));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));

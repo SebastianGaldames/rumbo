@@ -732,3 +732,7 @@ gh-error-network = GitHub could not be reached. Check your internet connection.
 gh-error-denied = The connection was not allowed, or the code expired. Try again.
 gh-error-store = The system's secure store could not be used: { $error }
 gh-error-token-invalid = GitHub did not accept that token. Check that it is complete and has not expired.
+gh-login-again = Sign in again
+gh-login-again-tip = Sign in to GitHub again in your browser (for another account, or to allow more organizations).
+gh-login = Sign in with GitHub
+gh-limited = Your GitHub CLI login uses a fine-grained token: it only reaches the account and repositories chosen when it was made, so organizations can be missing. Sign in from the browser to see everything. If an organization shows "Request" when you authorize, ask for access, or grant it if you are an admin.

@@ -18,10 +18,12 @@
 //! - [`watch`]: notices outside changes so the view refreshes on its own.
 //! - [`account`]: connecting to GitHub (through `gh` or a stored token) to
 //!   list the person's repositories and organizations.
+//! - [`avatars`]: authors' pictures from GitHub, cached on disk.
 //! - [`forge`]: pull requests through `gh` and `glab` (list, view, create,
 //!   check out), using their existing logins.
 
 pub mod account;
+pub mod avatars;
 pub mod conflict;
 pub mod edit;
 mod error;

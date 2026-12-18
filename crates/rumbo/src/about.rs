@@ -27,7 +27,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
                     .items_center()
                     .gap_2()
                     .pb_2()
-                    .child(img(crate::icons::APP_ICON).size(px(64.0)))
+                    .child(img(crate::icons::APP_ICON_LARGE).size(px(64.0)))
                     .child(div().text_xl().font_weight(FontWeight::BOLD).child("Rumbo"))
                     .child(div().text_sm().text_color(muted_fg).child(ta(
                         cx,

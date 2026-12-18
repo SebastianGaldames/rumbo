@@ -36,7 +36,7 @@ icons = [
     "../../assets/icon/png/rumbo-128.png",
     "../../assets/icon/png/rumbo-256.png",
     "../../assets/icon/png/rumbo-512.png",
-    "../../assets/icon/png/rumbo-1024.png",
+    "../../assets/icon/png/rumbo-512@2x.png",
     "../../assets/icon/rumbo.ico",
 ]
 binaries = [{ path = "rumbo", main = true }]

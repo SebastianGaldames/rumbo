@@ -81,3 +81,48 @@ pub fn diff_bg(added: bool, dark: bool, strong: bool) -> Hsla {
 pub fn pending(dark: bool) -> Hsla {
     hsla(38.0 / 360.0, 0.85, if dark { 0.60 } else { 0.48 }, 1.0)
 }
+
+/// A color of its own for each author, the same every time: the hue comes
+/// from the name, so people are told apart at a glance.
+pub fn author_color(name: &str, dark: bool) -> Hsla {
+    // FNV-1a: small, stable across runs and systems.
+    let mut h: u32 = 0x811c_9dc5;
+    for b in name.trim().to_lowercase().bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    let hue = (h % 360) as f32 / 360.0;
+    if dark {
+        hsla(hue, 0.45, 0.42, 1.0)
+    } else {
+        hsla(hue, 0.50, 0.48, 1.0)
+    }
+}
+
+/// Up to two initials of a name: "Ana María Pérez" gives "AM", "octo"
+/// gives "O".
+pub fn initials(name: &str) -> String {
+    name.split(|c: char| c.is_whitespace() || c == '.' || c == '-' || c == '_')
+        .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()))
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initials_of_names() {
+        assert_eq!(initials("Ana María Pérez"), "AM");
+        assert_eq!(initials("octo"), "O");
+        assert_eq!(initials("john.doe"), "JD");
+        assert_eq!(initials("  "), "");
+    }
+
+    #[test]
+    fn author_colors_are_stable() {
+        assert_eq!(author_color("Ana", true), author_color(" ana ", true));
+        assert_ne!(author_color("Ana", true), author_color("Bruno", true));
+    }
+}

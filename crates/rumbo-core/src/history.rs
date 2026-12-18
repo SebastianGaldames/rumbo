@@ -58,6 +58,7 @@ fn commit_info(repo: &gix::Repository, id: ObjectId) -> Result<Commit, Error> {
             .trim()
             .to_string(),
         author: author.name.trim().to_str_lossy().into_owned(),
+        email: author.email.trim().to_str_lossy().into_owned(),
         time: decoded.committer().map_or(0, |c| c.seconds().max(0) as u64),
     })
 }
@@ -195,6 +196,7 @@ fn parse_log(text: &str) -> Vec<FileCommit> {
                 id: fields[0].to_string(),
                 parents: fields[1].split_whitespace().map(str::to_string).collect(),
                 author: fields[2].to_string(),
+                email: String::new(),
                 time: fields[3].parse().unwrap_or(0),
                 subject: fields[4..].join("\x1f"),
             },

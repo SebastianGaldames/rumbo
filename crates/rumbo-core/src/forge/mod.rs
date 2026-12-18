@@ -657,6 +657,7 @@ pub(crate) fn commit(id: String, subject: String, author: String, time: u64) -> 
         parents: Vec::new(),
         subject,
         author,
+        email: String::new(),
         time,
     }
 }

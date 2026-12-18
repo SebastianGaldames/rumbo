@@ -10,6 +10,8 @@ pub struct Commit {
     /// First line of the message.
     pub subject: String,
     pub author: String,
+    /// The author's email (for their picture; empty when unknown).
+    pub email: String,
     /// Commit time as Unix seconds.
     pub time: u64,
 }

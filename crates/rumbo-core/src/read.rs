@@ -240,6 +240,7 @@ struct Node {
     time: u64,
     subject: String,
     author: String,
+    email: String,
 }
 
 /// Reads the fields the history needs from a commit's raw data.
@@ -251,12 +252,14 @@ fn parse_commit(id: ObjectId, data: &[u8], hash: gix::hash::Kind) -> Node {
         time: 0,
         subject: String::new(),
         author: String::new(),
+        email: String::new(),
     };
     for token in gix::objs::CommitRefIter::from_bytes(data, hash) {
         match token {
             Ok(Token::Parent { id }) => node.parents.push(id),
             Ok(Token::Author { signature }) => {
                 node.author = signature.name.trim().to_str_lossy().into_owned();
+                node.email = signature.email.trim().to_str_lossy().into_owned();
             }
             Ok(Token::Committer { signature }) => node.time = signature.seconds().max(0) as u64,
             Ok(Token::Message(message)) => {
@@ -402,6 +405,7 @@ pub fn history(repo: &gix::Repository, tips: &[ObjectId]) -> Result<Vec<Commit>,
                     .collect(),
                 subject: node.subject,
                 author: node.author,
+                email: node.email,
                 time: node.time,
             }
         })

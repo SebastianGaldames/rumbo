@@ -717,7 +717,7 @@ impl Workspace {
                     .on_click(|_, window, cx| crate::about::open(window, cx))
                     .pr_1()
                     .gap_1p5()
-                    .child(img(crate::icons::APP_ICON).size(px(18.0)).flex_none())
+                    .child(img(crate::icons::APP_ICON_SMALL).size(px(18.0)).flex_none())
                     .child(div().text_sm().font_weight(FontWeight::BOLD).child("Rumbo")),
             )
             .when(!self.groups.is_empty(), |d| {

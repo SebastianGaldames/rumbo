@@ -592,6 +592,7 @@ mod tests {
                     parents: parents.iter().map(|p| p.to_string()).collect(),
                     subject: format!("commit {id}"),
                     author: "Test".into(),
+                    email: String::new(),
                     time: 1_000 - i as u64,
                 })
                 .collect(),

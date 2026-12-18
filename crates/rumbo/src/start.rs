@@ -247,7 +247,7 @@ impl Render for StartView {
                                         h_flex()
                                             .gap_2()
                                             .child(
-                                                img(crate::icons::APP_ICON)
+                                                img(crate::icons::APP_ICON_MEDIUM)
                                                     .size(px(28.0))
                                                     .flex_none(),
                                             )

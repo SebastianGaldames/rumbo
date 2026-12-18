@@ -1,7 +1,7 @@
 //! One repository: branches and changes on the left, the graph in the
 //! middle, details on the right.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -42,7 +42,7 @@ use crate::ops::{FormSpec, NameForm, confirm, notify_ok, show_error, spawn_op};
 use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent};
 use crate::pr_panel::{PrEvent, PrPanel};
 use crate::state::{i18n, log_timing, settings, t, ta, update_settings};
-use crate::theme::{change_color, change_letter, pending, slot_color};
+use crate::theme::{author_color, change_color, change_letter, initials, pending, slot_color};
 
 #[path = "branch_col.rs"]
 mod branch_col;
@@ -66,6 +66,8 @@ struct Extra {
     op: Option<InProgress>,
     /// Remote names and their hosts (empty for a folder on this computer).
     remotes: Vec<(String, String)>,
+    /// `owner/name` when a remote is on github.com (for authors' pictures).
+    github_repo: Option<String>,
 }
 
 /// A long git operation running (fetch, pull, push...).
@@ -172,6 +174,10 @@ pub struct RepoView {
     left_scroll: ScrollHandle,
     /// Remote names and hosts, for the branch column's tooltips.
     remotes: Rc<Vec<(String, String)>>,
+    /// Authors' pictures by email (lower case), when connected to GitHub.
+    avatars: Rc<HashMap<String, PathBuf>>,
+    /// The pictures were already looked for in this tab.
+    avatars_asked: bool,
     /// A menu open at a point (after a drop, or a "+N").
     popup: Option<branch_col::Popup>,
     watcher: Option<RepoWatcher>,
@@ -312,6 +318,8 @@ impl RepoView {
             resizable: cx.new(|_| ResizableState::default()),
             left_scroll: ScrollHandle::new(),
             remotes: Rc::new(Vec::new()),
+            avatars: Rc::new(HashMap::new()),
+            avatars_asked: false,
             popup: None,
             watcher: None,
             generation: 0,
@@ -383,7 +391,11 @@ impl RepoView {
                     let snap = rumbo_core::read::load(&path)?;
                     let read = started.elapsed();
                     let graph = Graph::new(&snap, &options);
+                    let github_repo = rumbo_core::forge::git_remotes(&snap.summary.path)
+                        .iter()
+                        .find_map(|r| rumbo_core::avatars::github_repo(&r.url));
                     let extra = Extra {
+                        github_repo,
                         stashes: rumbo_core::stash::list(&snap.summary.path).unwrap_or_default(),
                         op: rumbo_core::merge::in_progress(&snap.summary.git_dir),
                         remotes: rumbo_core::forge::git_remotes(&snap.summary.path)
@@ -418,7 +430,14 @@ impl RepoView {
                         }
                         this.op_state = extra.op;
                         this.remotes = Rc::new(extra.remotes);
-                        this.apply(Arc::new(snap), graph, cx);
+                        let snap = Arc::new(snap);
+                        if let Some(repo) = extra.github_repo
+                            && !this.avatars_asked
+                        {
+                            this.avatars_asked = true;
+                            this.load_avatars(repo, snap.clone(), cx);
+                        }
+                        this.apply(snap, graph, cx);
                     }
                     Err(e) => {
                         this.status = Status::Failed(match e {
@@ -436,6 +455,45 @@ impl RepoView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Looks for the authors' pictures on GitHub, once per tab, in the
+    /// background. Nothing happens when the person is not connected.
+    fn load_avatars(&mut self, repo: String, snap: Arc<RepoSnapshot>, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async move {
+            let mut found = HashMap::new();
+            let Some(account) = rumbo_core::account::connection().account else {
+                return found;
+            };
+            let urls = rumbo_core::avatars::repo_avatars(&account, &repo);
+            let mut seen = HashSet::new();
+            // The latest commits are the ones on screen first.
+            for commit in snap.commits.iter().take(5_000) {
+                let email = commit.email.trim().to_lowercase();
+                if email.is_empty() || !seen.insert(email.clone()) {
+                    continue;
+                }
+                let url = urls
+                    .get(&email)
+                    .cloned()
+                    .or_else(|| rumbo_core::avatars::noreply_avatar(&email));
+                if let Some(file) = url.and_then(|u| rumbo_core::avatars::cached(&u)) {
+                    found.insert(email, file);
+                }
+            }
+            found
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            if !found.is_empty() {
+                this.update(cx, |this, cx| {
+                    this.avatars = Rc::new(found);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn selected_id(&self) -> Option<String> {
@@ -2258,9 +2316,18 @@ impl RepoView {
                                     head: is_head,
                                     merge: commit.parents.len() > 1,
                                     connector,
+                                    author: Some(graph_paint::Author {
+                                        picture: self
+                                            .avatars
+                                            .get(&commit.email.trim().to_lowercase())
+                                            .cloned(),
+                                        name: commit.author.clone().into(),
+                                        initials: initials(&commit.author).into(),
+                                        color: author_color(&commit.author, dark),
+                                    }),
                                 };
                                 (
-                                    graph_paint::commit_cell(paint, width, dark, bg)
+                                    graph_paint::commit_cell(i, paint, width, dark, bg)
                                         .into_any_element(),
                                     graph.rows[r].dimmed,
                                 )
@@ -2311,15 +2378,6 @@ impl RepoView {
                                     .text_color(if dimmed { muted_fg } else { fg })
                                     .when(is_head, |d| d.font_weight(FontWeight::MEDIUM))
                                     .child(commit.subject.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(110.0))
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child(commit.author.clone()),
                             )
                             .child(
                                 div()

@@ -79,6 +79,8 @@ if __name__ == "__main__":
     sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
     big.save(HERE / "rumbo.ico", sizes=[(s, s) for s in sizes])
     (HERE / "png").mkdir(exist_ok=True)
-    for n in (32, 64, 128, 256, 512, 1024):
+    for n in (32, 48, 64, 128, 256, 512):
         big.resize((n, n), Image.LANCZOS).save(HERE / "png" / f"rumbo-{n}.png")
+    # macOS icons only take 1024 px as the retina version of 512.
+    big.save(HERE / "png" / "rumbo-512@2x.png")
     print("wrote", ", ".join(p.name for p in sorted(HERE.glob("rumbo.*"))))

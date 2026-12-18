@@ -21,7 +21,7 @@ jobs:
     name: Windows
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
@@ -44,7 +44,7 @@ jobs:
       - name: Installers (.exe and .msi)
         run: cargo packager --release -p rumbo --formats nsis,wix --out-dir "${{ github.workspace }}/dist"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: windows
           path: |
@@ -63,7 +63,7 @@ jobs:
           - arch: x64
             target: x86_64-apple-darwin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -88,7 +88,7 @@ jobs:
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="rumbo") | .version')
           for f in dist/*.dmg; do mv "$f" "dist/Rumbo_${version}_macos_${{ matrix.arch }}.dmg"; done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: macos-${{ matrix.arch }}
           path: dist/*.dmg
@@ -98,7 +98,7 @@ jobs:
     # The oldest supported runner, so the binary runs on older systems too.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Linux dependencies
         run: |
@@ -126,13 +126,22 @@ jobs:
           cargo build --release -p rumbo
           strip target/release/rumbo
 
+      # cargo-packager downloads AppRun with mode 764, which appimagetool
+      # now refuses; it skips the download when the file is already there.
+      - name: AppRun for the AppImage
+        run: |
+          dir="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 "$dir/AppRun-x86_64"
+
       - name: Installers (.deb and .AppImage)
         run: cargo packager --release -p rumbo --formats deb,appimage --out-dir "${{ github.workspace }}/dist"
 
       - name: Installer (.rpm)
         run: cargo generate-rpm -p crates/rumbo -o dist/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: linux
           path: |
@@ -148,7 +157,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: dist
           merge-multiple: true

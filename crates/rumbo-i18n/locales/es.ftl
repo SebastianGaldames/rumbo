@@ -741,3 +741,7 @@ gh-error-network = No se pudo llegar a GitHub. Revisa tu conexión a internet.
 gh-error-denied = No se autorizó la conexión, o el código venció. Inténtalo de nuevo.
 gh-error-store = No se pudo usar el almacén seguro del sistema: { $error }
 gh-error-token-invalid = GitHub no aceptó ese token. Revisa que esté completo y que no haya vencido.
+gh-login-again = Iniciar sesión de nuevo
+gh-login-again-tip = Vuelve a iniciar sesión en GitHub desde el navegador (por ejemplo, con otra cuenta o para dar acceso a más organizaciones).
+gh-login = Iniciar sesión con GitHub
+gh-limited = Tu sesión de GitHub CLI usa un token con acceso limitado (fine-grained): solo ve la cuenta y los repositorios que elegiste al crearlo, por eso pueden faltar organizaciones. Inicia sesión desde el navegador para ver todo. Si una organización aparece con «Request» al autorizar, pide acceso o apruébalo si eres admin.

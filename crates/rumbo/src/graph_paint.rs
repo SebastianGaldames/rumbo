@@ -1,5 +1,7 @@
 //! Paints the lanes and nodes of one graph row.
 
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rumbo_graph::{Row, Slot};
 
@@ -12,8 +14,11 @@ const NODE: f32 = 9.0;
 const LINE: f32 = 2.0;
 /// Opacity of lines and nodes of merged branches.
 const DIM: f32 = 0.38;
-/// Starting opacity of the fading line from a node to its message.
-const TRAIL: f32 = 0.6;
+/// Opacity of the line from a node to its message: where it starts and
+/// where it reaches the message.
+const TRAIL: (f32, f32) = (1.0, 0.25);
+/// Diameter of the author's circle on a commit node.
+pub const AVATAR: f32 = 18.0;
 
 /// Width of the graph column for `lanes` lanes.
 pub fn graph_width(lanes: usize) -> f32 {
@@ -61,10 +66,24 @@ pub struct CommitPaint {
     /// Color of the line from the branch column to the node, if the row has
     /// a label.
     pub connector: Option<Hsla>,
+    /// Who made the commit, drawn on its node (merges keep a plain ring).
+    pub author: Option<Author>,
 }
 
-/// The lanes and node of a commit row.
+/// An author's circle: initials on their own color, name on hover.
+#[derive(Clone)]
+pub struct Author {
+    /// Their GitHub picture, when found; else the initials show.
+    pub picture: Option<std::path::PathBuf>,
+    pub name: SharedString,
+    pub initials: SharedString,
+    pub color: Hsla,
+}
+
+/// The lanes and node of a commit row. `id` tells rows apart (for the
+/// author's tooltip).
 pub fn commit_cell(
+    id: usize,
     paint: CommitPaint,
     width: f32,
     dark: bool,
@@ -75,7 +94,13 @@ pub fn commit_cell(
         head,
         merge,
         connector,
+        author,
     } = paint;
+    // Merges keep their ring: the author is the one of the merged commits.
+    let author = author.filter(|_| !merge);
+    let avatar_color = author
+        .as_ref()
+        .map(|a| a.color.opacity(if row.dimmed { DIM } else { 1.0 }));
     let fade = |slot: Slot, dim: bool| {
         let c = slot_color(slot, dark);
         if dim { c.opacity(DIM) } else { c }
@@ -100,7 +125,7 @@ pub fn commit_cell(
         .collect();
     let node_color = fade(row.slot, row.dimmed);
     let lane = row.lane;
-    canvas(
+    let lanes = canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             let x = |l| lane_x(bounds.origin.x, l);
@@ -121,7 +146,7 @@ pub fn commit_cell(
             // fading out: tells which branch the row's message belongs to.
             let end = bounds.origin.x + bounds.size.width;
             if end > node.x {
-                let h = px(1.5);
+                let h = px(2.0);
                 window.paint_quad(fill(
                     Bounds::new(
                         point(node.x, node.y - h / 2.0),
@@ -129,8 +154,8 @@ pub fn commit_cell(
                     ),
                     linear_gradient(
                         90.0,
-                        linear_color_stop(node_color.opacity(node_color.a * TRAIL), 0.0),
-                        linear_color_stop(node_color.opacity(0.0), 1.0),
+                        linear_color_stop(node_color.opacity(node_color.a * TRAIL.0), 0.0),
+                        linear_color_stop(node_color.opacity(node_color.a * TRAIL.1), 1.0),
                     ),
                 ));
             }
@@ -143,7 +168,15 @@ pub fn commit_cell(
             for &(l, c) in &outgoing {
                 stroke(window, node, point(x(l), bottom), c);
             }
-            if head {
+            if let Some(fill_color) = avatar_color {
+                // The branch's ring around the author's circle; the current
+                // commit gets a second, outer ring.
+                if head {
+                    ring(window, node, AVATAR + 9.0, node_color, background);
+                }
+                dot(window, node, AVATAR + 4.0, node_color);
+                dot(window, node, AVATAR, fill_color);
+            } else if head {
                 ring(window, node, NODE + 5.0, node_color, background);
                 dot(window, node, 4.0, node_color);
             } else if merge {
@@ -153,9 +186,45 @@ pub fn commit_cell(
             }
         },
     )
-    .flex_none()
-    .w(px(width))
-    .h(px(ROW_HEIGHT))
+    .absolute()
+    .inset_0();
+    // The initials sit on the painted circle, and carry the author's name
+    // as a tooltip.
+    let left = LEFT_PAD + lane.min(rumbo_graph::MAX_LANES - 1) as f32 * LANE_WIDTH - AVATAR / 2.0;
+    div()
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .h(px(ROW_HEIGHT))
+        .child(lanes)
+        .when_some(author, |d, a| {
+            let name = a.name.clone();
+            d.child(
+                div()
+                    .id(("avatar", id))
+                    .absolute()
+                    .left(px(left))
+                    .top(px((ROW_HEIGHT - AVATAR) / 2.0))
+                    .size(px(AVATAR))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(8.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(gpui_kit::white().opacity(if row.dimmed { 0.6 } else { 0.95 }))
+                    .map(|d| match a.picture {
+                        Some(file) => d.overflow_hidden().child(
+                            img(file)
+                                .size(px(AVATAR))
+                                .rounded_full()
+                                .when(row.dimmed, |i| i.opacity(DIM)),
+                        ),
+                        None => d.child(a.initials),
+                    })
+                    .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx)),
+            )
+        })
 }
 
 /// A folded run: lanes pass straight, the folded lane is dotted.

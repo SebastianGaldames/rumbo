@@ -599,7 +599,36 @@ impl GithubPicker {
                         .label(t(cx, "gh-disconnect"))
                         .on_click(cx.listener(|this, _, _, cx| this.disconnect(cx))),
                 )
+            })
+            .when(account.via == Via::Gh && !account.limited, |d| {
+                d.child(
+                    Button::new("gh-relogin")
+                        .xsmall()
+                        .ghost()
+                        .label(t(cx, "gh-login-again"))
+                        .tooltip(t(cx, "gh-login-again-tip"))
+                        .on_click(cx.listener(|this, _, _, cx| this.login_with_gh(cx))),
+                )
             });
+        // A fine-grained `gh` token hides organizations: say why and offer
+        // the browser sign-in, which gives `gh` a full login.
+        let limited = account.limited.then(|| {
+            v_flex()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .bg(cx.theme().warning.opacity(0.12))
+                .child(div().text_xs().text_color(fg).child(t(cx, "gh-limited")))
+                .child(
+                    h_flex().child(
+                        Button::new("gh-relogin-limited")
+                            .small()
+                            .primary()
+                            .label(t(cx, "gh-login"))
+                            .on_click(cx.listener(|this, _, _, cx| this.login_with_gh(cx))),
+                    ),
+                )
+        });
         let filter = self.filter.read(cx).value().to_lowercase();
         let list: AnyElement = match repos {
             None => h_flex()
@@ -712,6 +741,7 @@ impl GithubPicker {
         v_flex()
             .gap_2()
             .child(header)
+            .children(limited)
             .child(
                 h_flex().gap_2().child(owner_menu).child(
                     div()
