@@ -1,0 +1,163 @@
+name: Release
+
+# Builds the installers when a version tag is pushed (v0.1.0, ...) and puts
+# them in a draft release to review before publishing. Pushing to the
+# `ci/installers` branch, or running it by hand, builds them without a
+# release (download them from the run's artifacts).
+on:
+  push:
+    tags: ["v*"]
+    branches: ["ci/installers"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about,cargo-packager
+
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="rumbo") | .version')
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+
+      - name: Third-party notices
+        run: cargo about generate --workspace about.hbs -o assets/licenses/THIRD-PARTY-NOTICES.txt
+
+      - name: Build
+        run: cargo build --release -p rumbo
+
+      - name: Installers (.exe and .msi)
+        run: cargo packager --release -p rumbo --formats nsis,wix --out-dir "${{ github.workspace }}/dist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.exe
+            dist/*.msi
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about,cargo-packager
+
+      - name: Third-party notices
+        run: cargo about generate --workspace about.hbs -o assets/licenses/THIRD-PARTY-NOTICES.txt
+
+      - name: Build
+        run: cargo build --release -p rumbo --target ${{ matrix.target }}
+
+      - name: Installer (.dmg)
+        run: cargo packager --release -p rumbo --target ${{ matrix.target }} --formats dmg --out-dir "${{ github.workspace }}/dist"
+
+      - name: Name by architecture
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="rumbo") | .version')
+          for f in dist/*.dmg; do mv "$f" "dist/Rumbo_${version}_macos_${{ matrix.arch }}.dmg"; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*.dmg
+
+  linux:
+    name: Linux
+    # The oldest supported runner, so the binary runs on older systems too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev \
+            libfontconfig-dev libfreetype-dev \
+            libssl-dev libzstd-dev \
+            libfuse2 file
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about,cargo-packager,cargo-generate-rpm
+
+      - name: Third-party notices
+        run: cargo about generate --workspace about.hbs -o assets/licenses/THIRD-PARTY-NOTICES.txt
+
+      - name: Build
+        run: |
+          cargo build --release -p rumbo
+          strip target/release/rumbo
+
+      - name: Installers (.deb and .AppImage)
+        run: cargo packager --release -p rumbo --formats deb,appimage --out-dir "${{ github.workspace }}/dist"
+
+      - name: Installer (.rpm)
+        run: cargo generate-rpm -p crates/rumbo -o dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.rpm
+
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: dist/*

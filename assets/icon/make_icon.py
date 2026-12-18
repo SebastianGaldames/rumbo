@@ -2,7 +2,8 @@
 
 The north half of the needle points north-east; the south half is a line of
 commits (a node at the center and one at the tail). Writes rumbo.svg,
-rumbo.png (1024 px) and rumbo.ico (16 to 256 px). Needs Pillow.
+rumbo.png (1024 px), rumbo.ico (16 to 256 px) and png/rumbo-N.png (the sizes
+installers use on macOS and Linux). Needs Pillow.
 Run: python assets/icon/make_icon.py
 """
 
@@ -77,4 +78,7 @@ if __name__ == "__main__":
     big.save(HERE / "rumbo.png")
     sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
     big.save(HERE / "rumbo.ico", sizes=[(s, s) for s in sizes])
+    (HERE / "png").mkdir(exist_ok=True)
+    for n in (32, 64, 128, 256, 512, 1024):
+        big.resize((n, n), Image.LANCZOS).save(HERE / "png" / f"rumbo-{n}.png")
     print("wrote", ", ".join(p.name for p in sorted(HERE.glob("rumbo.*"))))

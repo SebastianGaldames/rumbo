@@ -20,3 +20,56 @@ gpui-kit.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+# Installers, made by `cargo packager` (see .github/workflows/release.yml).
+[package.metadata.packager]
+product-name = "Rumbo"
+identifier = "io.github.sebastiangaldames.rumbo"
+publisher = "Rumbo"
+authors = ["Rumbo contributors"]
+description = "A lightweight desktop client for Git that makes branches and changes easy to see."
+homepage = "https://github.com/SebastianGaldames/rumbo"
+license-file = "../../LICENSE"
+category = "DeveloperTool"
+icons = [
+    "../../assets/icon/png/rumbo-32.png",
+    "../../assets/icon/png/rumbo-128.png",
+    "../../assets/icon/png/rumbo-256.png",
+    "../../assets/icon/png/rumbo-512.png",
+    "../../assets/icon/png/rumbo-1024.png",
+    "../../assets/icon/rumbo.ico",
+]
+binaries = [{ path = "rumbo", main = true }]
+resources = [
+    { src = "../../LICENSE", target = "LICENSE.txt" },
+    { src = "../../assets/licenses/THIRD-PARTY-NOTICES.txt", target = "THIRD-PARTY-NOTICES.txt" },
+]
+
+[package.metadata.packager.nsis]
+# No administrator rights needed: installs for the current user.
+installer-mode = "currentUser"
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+
+[package.metadata.packager.deb]
+# git does the writing; the rest is what the window and fonts need.
+depends = ["git", "libxkbcommon0", "libxkbcommon-x11-0", "libvulkan1", "libwayland-client0", "libxcb1", "libfontconfig1", "libfreetype6", "libssl3 | libssl3t64"]
+section = "devel"
+
+# The .rpm, made by `cargo generate-rpm -p crates/rumbo` from the workspace
+# folder (asset paths are relative to it).
+[package.metadata.generate-rpm]
+name = "rumbo"
+summary = "A lightweight desktop client for Git"
+assets = [
+    { source = "target/release/rumbo", dest = "/usr/bin/rumbo", mode = "755" },
+    { source = "assets/linux/rumbo.desktop", dest = "/usr/share/applications/rumbo.desktop", mode = "644" },
+    { source = "assets/icon/png/rumbo-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/rumbo.png", mode = "644" },
+    { source = "assets/icon/png/rumbo-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/rumbo.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/rumbo/LICENSE", mode = "644", doc = true },
+    { source = "assets/licenses/THIRD-PARTY-NOTICES.txt", dest = "/usr/share/licenses/rumbo/THIRD-PARTY-NOTICES.txt", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+git = "*"

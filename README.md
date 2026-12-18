@@ -14,6 +14,18 @@ A lightweight, open-source desktop client for Git™ that makes branches and cha
 - Light: small installer and low memory use.
 - Windows, macOS and Linux.
 
+## Install
+
+Installers for each version are on the [Releases](https://github.com/SebastianGaldames/rumbo/releases) page:
+
+| System | File |
+| --- | --- |
+| Windows | `rumbo_<version>_x64-setup.exe` (no administrator rights needed) or `.msi` |
+| macOS | `Rumbo_<version>_macos_arm64.dmg` (Apple silicon) or `_x64.dmg` (Intel) |
+| Linux | `.deb` (Debian, Ubuntu), `.rpm` (Fedora, openSUSE) or `.AppImage` (any) |
+
+Rumbo needs [Git](https://git-scm.com/downloads) installed. The installers are not signed yet, so the system warns the first time: on Windows choose "More info" and "Run anyway"; on macOS right-click Rumbo in Applications and choose "Open".
+
 ## Build from source
 You need [Rust](https://rustup.rs) (latest stable) and Git. On Linux, also the libraries listed in [the CI workflow](.github/workflows/ci.yml).
 

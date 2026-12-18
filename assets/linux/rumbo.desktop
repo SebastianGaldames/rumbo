@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Rumbo
+GenericName=Client for Git
+Comment=A lightweight desktop client for Git that makes branches and changes easy to see
+Comment[es]=Un cliente de escritorio liviano para Git que muestra ramas y cambios de forma simple
+Exec=rumbo %F
+Icon=rumbo
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;branch;commit;diff;
+StartupWMClass=rumbo
