@@ -1,0 +1,393 @@
+//! Project summary: one row per repository with its plain-language status.
+
+use std::path::PathBuf;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use std::collections::VecDeque;
+
+use gpui_kit::component::spinner::Spinner;
+use rumbo_core::RepoSummary;
+use rumbo_core::sync::FetchOutcome;
+
+use crate::state::{display_path, settings, t, ta};
+use crate::theme::{base_blue, pending};
+
+enum RowState {
+    Loading,
+    Ready(RepoSummary),
+    Failed(String),
+}
+
+/// Repositories fetched at the same time, at most.
+const PARALLEL_FETCHES: usize = 4;
+
+/// Where "Fetch all" is for one repository.
+enum FetchState {
+    Waiting,
+    Running,
+    Done(FetchOutcome),
+    Failed(String),
+}
+
+/// Emitted when a repository row is clicked.
+pub struct OpenRepo(pub PathBuf);
+
+pub struct SummaryView {
+    /// Index into the saved projects.
+    pub project: usize,
+    rows: Vec<(PathBuf, RowState)>,
+    /// "Fetch all" results, by row.
+    fetches: Vec<Option<FetchState>>,
+    /// Rows still to fetch.
+    queue: VecDeque<usize>,
+    running: usize,
+}
+
+impl EventEmitter<OpenRepo> for SummaryView {}
+
+impl SummaryView {
+    pub fn new(project: usize, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            project,
+            rows: Vec::new(),
+            fetches: Vec::new(),
+            queue: VecDeque::new(),
+            running: 0,
+        };
+        this.reload(cx);
+        this
+    }
+
+    pub fn name(&self, cx: &App) -> String {
+        settings(cx)
+            .projects
+            .get(self.project)
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let repos = settings(cx)
+            .projects
+            .get(self.project)
+            .map(|p| p.repos.clone())
+            .unwrap_or_default();
+        if self.running == 0 {
+            self.fetches = repos.iter().map(|_| None).collect();
+        }
+        self.rows = repos
+            .iter()
+            .map(|r| (r.clone(), RowState::Loading))
+            .collect();
+        for i in 0..repos.len() {
+            self.reload_row(i, cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads one row's status again.
+    fn reload_row(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.rows.get(i).map(|r| r.0.clone()) else {
+            return;
+        };
+        {
+            {
+                cx.spawn(async move |this, cx| {
+                    let p = path.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { rumbo_core::read::summary(&p) })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        if let Some(row) = this.rows.get_mut(i)
+                            && row.0 == path
+                        {
+                            row.1 = match result {
+                                Ok(s) => RowState::Ready(s),
+                                Err(e) => RowState::Failed(e.to_string()),
+                            };
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Fetches every repository of the project, a few at a time.
+    fn fetch_all(&mut self, cx: &mut Context<Self>) {
+        if self.running > 0 || !self.queue.is_empty() {
+            return;
+        }
+        self.fetches = self
+            .rows
+            .iter()
+            .map(|_| Some(FetchState::Waiting))
+            .collect();
+        self.queue = (0..self.rows.len()).collect();
+        while self.running < PARALLEL_FETCHES && self.start_next(cx) {}
+        cx.notify();
+    }
+
+    fn start_next(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(i) = self.queue.pop_front() else {
+            return false;
+        };
+        let Some(path) = self.rows.get(i).map(|r| r.0.clone()) else {
+            return false;
+        };
+        self.running += 1;
+        if let Some(f) = self.fetches.get_mut(i) {
+            *f = Some(FetchState::Running);
+        }
+        cx.spawn(async move |this, cx| {
+            let p = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { rumbo_core::sync::fetch(&p, &|_| {}) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.running -= 1;
+                if this.rows.get(i).is_some_and(|r| r.0 == path) {
+                    let state = match result {
+                        Ok(out) => FetchState::Done(out),
+                        Err(e) => FetchState::Failed(t(cx, problem_key(&e))),
+                    };
+                    if let Some(f) = this.fetches.get_mut(i) {
+                        *f = Some(state);
+                    }
+                    this.reload_row(i, cx);
+                }
+                this.start_next(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        true
+    }
+
+    fn fetching(&self) -> bool {
+        self.running > 0 || !self.queue.is_empty()
+    }
+}
+
+/// A short plain-words reason for a failed fetch.
+fn problem_key(e: &rumbo_core::Error) -> &'static str {
+    use rumbo_core::problem::{Problem, of};
+    match of(e) {
+        Problem::NoRemote => "fetch-row-no-remote",
+        Problem::AuthFailed | Problem::SshFailed => "fetch-row-auth",
+        Problem::Network => "fetch-row-network",
+        Problem::RemoteNotFound => "fetch-row-not-found",
+        _ => "fetch-row-failed",
+    }
+}
+
+impl Render for SummaryView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let dark = theme.is_dark();
+        let (bg, fg, muted_fg, border, hover, danger) = (
+            theme.background,
+            theme.foreground,
+            theme.muted_foreground,
+            theme.border,
+            theme.list_hover,
+            theme.danger,
+        );
+        let name = self.name(cx);
+        let root = settings(cx)
+            .projects
+            .get(self.project)
+            .and_then(|p| p.root.clone());
+        let col = |w: f32| div().flex_none().w(px(w)).truncate();
+        let header = h_flex()
+            .px_4()
+            .py_2()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(muted_fg)
+            .border_b_1()
+            .border_color(border)
+            .child(div().flex_1().child(t(cx, "summary-repo")))
+            .child(col(180.0).child(t(cx, "summary-branch")))
+            .child(col(190.0).child(t(cx, "summary-base")))
+            .child(col(170.0).child(t(cx, "summary-remote")))
+            .child(col(110.0).child(t(cx, "summary-changes")));
+        let rows = self.rows.iter().enumerate().map(|(i, (path, state))| {
+            let repo_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let open = path.clone();
+            let fetch_line = match self.fetches.get(i).and_then(|f| f.as_ref()) {
+                None => None,
+                Some(FetchState::Waiting) => Some((t(cx, "fetch-row-waiting"), muted_fg, false)),
+                Some(FetchState::Running) => Some((t(cx, "busy-fetch"), muted_fg, true)),
+                Some(FetchState::Done(out)) if out.updated == 0 && out.removed == 0 => {
+                    Some((t(cx, "fetch-row-nothing"), muted_fg, false))
+                }
+                Some(FetchState::Done(out)) => Some((
+                    ta(cx, "fetch-row-done", [("count", out.updated.into())]),
+                    base_blue(dark),
+                    false,
+                )),
+                Some(FetchState::Failed(e)) => Some((e.clone(), danger, false)),
+            };
+            let row = h_flex()
+                .id(("summary-row", i))
+                .px_4()
+                .py_2p5()
+                .text_sm()
+                .border_b_1()
+                .border_color(border.opacity(0.6))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenRepo(open.clone()))))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().font_weight(FontWeight::MEDIUM).child(repo_name))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .truncate()
+                                .child(display_path(path)),
+                        )
+                        .when_some(fetch_line, |d, (text, color, spin)| {
+                            d.child(
+                                h_flex()
+                                    .gap_1()
+                                    .text_xs()
+                                    .text_color(color)
+                                    .when(spin, |d| d.child(Spinner::new().xsmall()))
+                                    .child(text),
+                            )
+                        }),
+                );
+            match state {
+                RowState::Loading => {
+                    row.child(col(650.0).text_color(muted_fg).child(t(cx, "reading")))
+                }
+                RowState::Failed(e) => row.child(col(650.0).text_color(danger).child(e.clone())),
+                RowState::Ready(s) => {
+                    let on_base = s.base_branch.is_some() && s.base_branch == s.current_branch;
+                    let base = if on_base {
+                        t(cx, "summary-on-base")
+                    } else if s.base_branch.is_none() {
+                        "—".to_string()
+                    } else {
+                        ta(
+                            cx,
+                            "summary-ahead-behind",
+                            [("ahead", s.ahead.into()), ("behind", s.behind.into())],
+                        )
+                    };
+                    let remote = match (s.unpushed, s.unpulled) {
+                        (Some(up), Some(down)) => ta(
+                            cx,
+                            "status-sync",
+                            [("push", up.into()), ("pull", down.into())],
+                        ),
+                        _ => t(cx, "status-no-upstream"),
+                    };
+                    let changes = match s.changed_files {
+                        0 => "—".to_string(),
+                        n => n.to_string(),
+                    };
+                    row.child(
+                        col(180.0)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_none().size_2().rounded_full().bg(if on_base {
+                                base_blue(dark)
+                            } else {
+                                muted_fg
+                            }))
+                            .child(
+                                s.current_branch
+                                    .clone()
+                                    .unwrap_or_else(|| t(cx, "detached")),
+                            ),
+                    )
+                    .child(col(190.0).text_color(muted_fg).child(base))
+                    .child(col(170.0).text_color(muted_fg).child(remote))
+                    .child(
+                        col(110.0)
+                            .when(s.changed_files > 0, |d| {
+                                d.text_color(pending(dark)).font_weight(FontWeight::MEDIUM)
+                            })
+                            .when(s.changed_files == 0, |d| d.text_color(muted_fg))
+                            .child(changes),
+                    )
+                }
+            }
+        });
+        v_flex()
+            .id("summary")
+            .size_full()
+            .bg(bg)
+            .text_color(fg)
+            .overflow_y_scroll()
+            .child(
+                h_flex()
+                    .px_4()
+                    .pt_5()
+                    .pb_3()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(div().text_xl().font_weight(FontWeight::BOLD).child(name))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(root.map(|r| display_path(&r)).unwrap_or_default()),
+                            ),
+                    )
+                    .child(
+                        Button::new("refresh-summary")
+                            .small()
+                            .ghost()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(t(cx, "reload"))
+                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                    )
+                    .child(
+                        Button::new("fetch-all")
+                            .small()
+                            .outline()
+                            .icon(IconName::RefreshCw)
+                            .label(t(cx, "fetch-all"))
+                            .tooltip(t(cx, "fetch-all-tip"))
+                            .loading(self.fetching())
+                            .disabled(self.fetching() || self.rows.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| this.fetch_all(cx))),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .mx_4()
+                    .mb_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(border)
+                    .overflow_hidden()
+                    .child(header)
+                    .children(rows),
+            )
+    }
+}

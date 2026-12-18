@@ -1,0 +1,2679 @@
+//! One repository: branches and changes on the left, the graph in the
+//! middle, details on the right.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use rumbo_core::merge::InProgress;
+use rumbo_core::problem::Problem;
+use rumbo_core::stash::Stash;
+use rumbo_core::sync::PullMode;
+use rumbo_core::watch::{Changes, RepoWatcher};
+use rumbo_core::{
+    Error, FileChange, Ref, RefKind, RepoSnapshot, RepoSummary, WorkingChanges, branch_name,
+};
+use rumbo_graph::labels::labels_at;
+use rumbo_graph::{Graph, Item, Options, Slot, branch_of};
+
+use crate::actions::*;
+use crate::changes::{ChangesEvent, ChangesPanel};
+use crate::compare::{CompareEvent, ComparePanel};
+use crate::conflicts::{ConflictsEvent, ConflictsPanel, Pick, operation_key};
+use crate::detail::{DetailEvent, DetailPanel};
+use crate::file_history::{HistoryEvent, HistoryPanel};
+use crate::graph_paint::{self, CommitPaint, ROW_HEIGHT, graph_width};
+use crate::ops::{FormSpec, NameForm, confirm, notify_ok, show_error, spawn_op};
+use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent};
+use crate::pr_panel::{PrEvent, PrPanel};
+use crate::state::{i18n, log_timing, settings, t, ta, update_settings};
+use crate::theme::{change_color, change_letter, pending, slot_color};
+
+#[path = "branch_col.rs"]
+mod branch_col;
+#[path = "pr_ops.rs"]
+mod pr_ops;
+#[path = "repo_ops.rs"]
+mod repo_ops;
+
+/// Search results shown at most.
+const MAX_MATCHES: usize = 5_000;
+
+struct Loaded {
+    snap: Arc<RepoSnapshot>,
+    graph: Arc<Graph>,
+}
+
+/// Read along with the snapshot: things `gix` does not cover.
+#[derive(Default)]
+struct Extra {
+    stashes: Vec<Stash>,
+    op: Option<InProgress>,
+    /// Remote names and their hosts (empty for a folder on this computer).
+    remotes: Vec<(String, String)>,
+}
+
+/// A long git operation running (fetch, pull, push...).
+pub struct Busy {
+    label: String,
+    /// git's last progress line.
+    progress: Arc<Mutex<String>>,
+}
+
+/// What a branch picked in the palette is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Switch,
+    Merge,
+    Rebase,
+    Compare,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Sel {
+    Uncommitted,
+    Commit(u32),
+    Fold(usize),
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum ListItem {
+    Uncommitted,
+    Row(usize),
+    Fold(Range<usize>),
+    /// A search result: a commit index.
+    Match(u32),
+}
+
+enum Status {
+    Idle,
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+/// What the right panel shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Right {
+    Detail,
+    Changes,
+    Conflicts,
+    Compare,
+    History,
+    PullRequest,
+}
+
+/// Left column sections, in order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Changes = 0,
+    Branches = 1,
+    PullRequests = 2,
+    Stash = 3,
+    Tags = 4,
+}
+
+pub struct RepoView {
+    pub path: PathBuf,
+    focus: FocusHandle,
+    status: Status,
+    loaded: Option<Rc<Loaded>>,
+    changes: Rc<Vec<FileChange>>,
+    work: Rc<WorkingChanges>,
+    items: Rc<Vec<ListItem>>,
+    expanded: HashSet<usize>,
+    show_all: bool,
+    selected: Option<Sel>,
+    scroll: UniformListScrollHandle,
+    search: Entity<InputState>,
+    query: String,
+    branch_filter: Entity<InputState>,
+    filter: String,
+    open: [bool; 5],
+    detail: Entity<DetailPanel>,
+    changes_panel: Entity<ChangesPanel>,
+    conflicts_panel: Entity<ConflictsPanel>,
+    compare_panel: Entity<ComparePanel>,
+    history_panel: Entity<HistoryPanel>,
+    pr_panel: Entity<PrPanel>,
+    /// The pull request section: list, filter and forge.
+    prs: pr_ops::Prs,
+    right: Right,
+    busy: Option<Busy>,
+    stashes: Rc<Vec<Stash>>,
+    /// The stash shown in the right panel.
+    selected_stash: Option<usize>,
+    /// A merge, rebase... stopped half way.
+    op_state: Option<InProgress>,
+    /// Files with unresolved conflicts.
+    conflicted: Vec<String>,
+    purpose: Purpose,
+    panel_open: bool,
+    /// The right panel covers the whole view, to read diffs large.
+    diff_big: bool,
+    palette: Option<Entity<Palette>>,
+    _palette_sub: Option<Subscription>,
+    resizable: Entity<ResizableState>,
+    left_scroll: ScrollHandle,
+    /// Remote names and hosts, for the branch column's tooltips.
+    remotes: Rc<Vec<(String, String)>>,
+    /// A menu open at a point (after a drop, or a "+N").
+    popup: Option<branch_col::Popup>,
+    watcher: Option<RepoWatcher>,
+    generation: u64,
+    reload_again: bool,
+    /// Commit to select once the graph is rebuilt.
+    select_after: Option<String>,
+    placeholder_lang: Option<rumbo_i18n::Lang>,
+    timing: Option<Instant>,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn text_matches(commit: &rumbo_core::Commit, query: &str) -> bool {
+    commit.id.starts_with(query)
+        || commit.subject.to_lowercase().contains(query)
+        || commit.author.to_lowercase().contains(query)
+}
+
+impl RepoView {
+    pub fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let branch_filter = cx.new(|cx| InputState::new(window, cx));
+        let detail = cx.new(|cx| DetailPanel::new(path.clone(), cx));
+        let changes_panel = cx.new(|cx| ChangesPanel::new(path.clone(), window, cx));
+        let conflicts_panel = cx.new(|_| ConflictsPanel::new(path.clone()));
+        let compare_panel = cx.new(|cx| ComparePanel::new(path.clone(), cx));
+        let history_panel = cx.new(|cx| HistoryPanel::new(path.clone(), cx));
+        let pr_panel = cx.new(|cx| PrPanel::new(path.clone(), cx));
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&search, window, |this, input, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.query = input.read(cx).value().trim().to_lowercase();
+                        this.rebuild_items();
+                        this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        cx.notify();
+                    }
+                }),
+                cx.subscribe_in(
+                    &branch_filter,
+                    window,
+                    |this, input, event: &InputEvent, _, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.filter = input.read(cx).value().trim().to_lowercase();
+                            cx.notify();
+                        }
+                    },
+                ),
+                cx.subscribe(&detail, |this, _, event: &DetailEvent, cx| match event {
+                    DetailEvent::Close => this.close_panel(cx),
+                    DetailEvent::History(path) => this.show_history(path.clone(), cx),
+                }),
+                cx.subscribe_in(
+                    &conflicts_panel,
+                    window,
+                    |this, _, event: &ConflictsEvent, window, cx| match event {
+                        ConflictsEvent::Close => this.close_panel(cx),
+                        ConflictsEvent::Changed => this.reload(cx),
+                        ConflictsEvent::Continue => this.continue_operation(window, cx),
+                        ConflictsEvent::Abort => this.abort_operation(window, cx),
+                    },
+                ),
+                cx.subscribe(
+                    &compare_panel,
+                    |this, _, event: &CompareEvent, cx| match event {
+                        CompareEvent::Close => this.close_panel(cx),
+                        CompareEvent::Reveal(id) => {
+                            let id = id.clone();
+                            this.reveal_commit(&id, cx)
+                        }
+                    },
+                ),
+                cx.subscribe(
+                    &history_panel,
+                    |this, _, event: &HistoryEvent, cx| match event {
+                        HistoryEvent::Close => this.close_panel(cx),
+                        HistoryEvent::Reveal(id) => {
+                            let id = id.clone();
+                            this.reveal_commit(&id, cx)
+                        }
+                    },
+                ),
+                cx.subscribe_in(&pr_panel, window, |this, _, event: &PrEvent, window, cx| {
+                    match event {
+                        PrEvent::Close => this.close_panel(cx),
+                        PrEvent::Reveal(id) => {
+                            let id = id.clone();
+                            this.reveal_commit(&id, cx)
+                        }
+                        PrEvent::Checkout(n) => this.checkout_pr(*n, window, cx),
+                    }
+                }),
+                cx.subscribe(
+                    &changes_panel,
+                    |this, _, event: &ChangesEvent, cx| match event {
+                        ChangesEvent::Changed { full: true } => this.reload(cx),
+                        ChangesEvent::Changed { full: false } => this.refresh_changes(cx),
+                        ChangesEvent::Close => this.close_panel(cx),
+                        ChangesEvent::History(path) => this.show_history(path.clone(), cx),
+                    },
+                ),
+            ];
+        Self {
+            path,
+            focus: cx.focus_handle(),
+            status: Status::Idle,
+            loaded: None,
+            changes: Rc::new(Vec::new()),
+            work: Rc::new(WorkingChanges::default()),
+            items: Rc::new(Vec::new()),
+            expanded: HashSet::new(),
+            show_all: false,
+            selected: None,
+            scroll: UniformListScrollHandle::new(),
+            search,
+            query: String::new(),
+            branch_filter,
+            filter: String::new(),
+            open: [true, true, false, true, true],
+            detail,
+            changes_panel,
+            conflicts_panel,
+            compare_panel,
+            history_panel,
+            pr_panel,
+            prs: pr_ops::Prs::default(),
+            right: Right::Detail,
+            busy: None,
+            stashes: Rc::new(Vec::new()),
+            selected_stash: None,
+            op_state: None,
+            conflicted: Vec::new(),
+            purpose: Purpose::Switch,
+            panel_open: false,
+            diff_big: false,
+            palette: None,
+            _palette_sub: None,
+            resizable: cx.new(|_| ResizableState::default()),
+            left_scroll: ScrollHandle::new(),
+            remotes: Rc::new(Vec::new()),
+            popup: None,
+            watcher: None,
+            generation: 0,
+            reload_again: false,
+            select_after: None,
+            placeholder_lang: None,
+            timing: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    pub fn name(&self) -> String {
+        self.loaded
+            .as_ref()
+            .map(|l| l.snap.summary.name.clone())
+            .or_else(|| {
+                self.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .unwrap_or_default()
+    }
+
+    /// A file edited in the changes panel and not saved, if any.
+    pub fn unsaved(&self, cx: &App) -> Option<String> {
+        self.changes_panel.read(cx).dirty_path()
+    }
+
+    /// The summary, once read.
+    pub fn summary(&self) -> Option<&RepoSummary> {
+        self.loaded.as_ref().map(|l| &l.snap.summary)
+    }
+
+    /// Starts reading the repository if that has not happened yet.
+    pub fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.status, Status::Idle) {
+            self.reload(cx);
+        }
+    }
+
+    /// Reads everything again in the background.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.status, Status::Loading) {
+            self.reload_again = true;
+            return;
+        }
+        if self.loaded.is_none() {
+            self.status = Status::Loading;
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        let path = self.path.clone();
+        let options = Options {
+            show_all: self.show_all,
+            colors: settings(cx).colors_of(&self.path),
+        };
+        let started = Instant::now();
+        if self.timing.is_none() {
+            self.timing = Some(started);
+        }
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let snap = rumbo_core::read::load(&path)?;
+                    let read = started.elapsed();
+                    let graph = Graph::new(&snap, &options);
+                    let extra = Extra {
+                        stashes: rumbo_core::stash::list(&snap.summary.path).unwrap_or_default(),
+                        op: rumbo_core::merge::in_progress(&snap.summary.git_dir),
+                        remotes: rumbo_core::forge::git_remotes(&snap.summary.path)
+                            .into_iter()
+                            .map(|r| {
+                                let host = rumbo_core::forge::parse_remote_url(&r.url)
+                                    .map(|u| u.host)
+                                    .unwrap_or_default();
+                                (r.name, host)
+                            })
+                            .collect(),
+                    };
+                    Ok::<_, Error>((snap, graph, extra, read, started.elapsed()))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok((snap, graph, extra, read, total)) => {
+                        log_timing(&format!(
+                            "{}: read {} commits in {:.0} ms, read + layout {:.0} ms",
+                            snap.summary.name,
+                            snap.commits.len(),
+                            read.as_secs_f64() * 1000.0,
+                            total.as_secs_f64() * 1000.0
+                        ));
+                        this.stashes = Rc::new(extra.stashes);
+                        if this.selected_stash.is_some_and(|i| i >= this.stashes.len()) {
+                            this.selected_stash = None;
+                        }
+                        this.op_state = extra.op;
+                        this.remotes = Rc::new(extra.remotes);
+                        this.apply(Arc::new(snap), graph, cx);
+                    }
+                    Err(e) => {
+                        this.status = Status::Failed(match e {
+                            Error::NotARepo => t(cx, "not-a-repo"),
+                            other => ta(cx, "read-failed", [("error", other.to_string().into())]),
+                        });
+                    }
+                }
+                if std::mem::take(&mut this.reload_again) {
+                    this.reload(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn selected_id(&self) -> Option<String> {
+        let loaded = self.loaded.as_ref()?;
+        match &self.selected {
+            Some(Sel::Commit(c)) => loaded.snap.commits.get(*c as usize).map(|c| c.id.clone()),
+            _ => None,
+        }
+    }
+
+    fn apply(&mut self, snap: Arc<RepoSnapshot>, graph: Graph, cx: &mut Context<Self>) {
+        let keep = self.select_after.take().or_else(|| self.selected_id());
+        let path = self.path.clone();
+        let colors = graph.colors.clone();
+        if settings(cx).colors_of(&path) != colors {
+            update_settings(cx, |s| {
+                s.set_colors(&path, colors);
+            });
+        }
+        if self.watcher.is_none() {
+            self.start_watching(&snap.summary, cx);
+        }
+        let refs_changed = self
+            .loaded
+            .as_ref()
+            .is_some_and(|l| l.snap.refs != snap.refs);
+        if refs_changed && self.panel_open && self.right == Right::Compare {
+            self.compare_panel.update(cx, |p, cx| p.refresh(cx));
+        }
+        self.changes = Rc::new(snap.changes.clone());
+        self.work = Rc::new(snap.work.clone());
+        self.loaded = Some(Rc::new(Loaded {
+            snap,
+            graph: Arc::new(graph),
+        }));
+        self.status = Status::Ready;
+        self.expanded.clear();
+        if let Some(Sel::Fold(_)) = self.selected {
+            self.selected = None;
+        }
+        match keep {
+            Some(id) => self.select_commit_id(&id, false, cx),
+            None => {
+                if self.selected.is_some() && !matches!(self.selected, Some(Sel::Uncommitted)) {
+                    self.selected = None;
+                }
+                self.rebuild_items();
+            }
+        }
+        self.update_changes_panel(cx);
+        self.update_conflicts(cx);
+    }
+
+    /// Tells the conflicts panel which files are still conflicted.
+    fn update_conflicts(&mut self, cx: &mut Context<Self>) {
+        let files: Vec<String> = self
+            .work
+            .unstaged
+            .iter()
+            .filter(|c| c.kind == rumbo_core::ChangeKind::Conflicted)
+            .map(|c| c.path.clone())
+            .collect();
+        self.conflicted = files.clone();
+        let (state, branch) = (self.op_state.clone(), self.current_branch());
+        self.conflicts_panel
+            .update(cx, |p, cx| p.set_conflicts(files, state, branch, cx));
+        if self.right == Right::Conflicts
+            && self.panel_open
+            && self.op_state.is_none()
+            && self.conflicted.is_empty()
+        {
+            self.panel_open = false;
+        }
+    }
+
+    /// Whether a merge, rebase... is half way or files are conflicted.
+    fn in_conflict(&self) -> bool {
+        self.op_state.is_some() || !self.conflicted.is_empty()
+    }
+
+    fn has_head(&self) -> bool {
+        self.loaded
+            .as_ref()
+            .is_some_and(|l| l.snap.summary.head.is_some())
+    }
+
+    fn update_changes_panel(&mut self, cx: &mut Context<Self>) {
+        let (work, has_head) = (self.work.clone(), self.has_head());
+        self.changes_panel
+            .update(cx, |p, cx| p.set_work(work, has_head, cx));
+    }
+
+    fn start_watching(&mut self, summary: &RepoSummary, cx: &mut Context<Self>) {
+        let (tx, rx) = mpsc::channel::<Changes>();
+        match rumbo_core::watch::watch(&summary.path, &summary.git_dir, move |c| {
+            let _ = tx.send(c);
+        }) {
+            Ok(w) => self.watcher = Some(w),
+            Err(e) => {
+                eprintln!("rumbo: cannot watch {}: {e}", summary.path.display());
+                return;
+            }
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let mut changes = Changes::default();
+                while let Ok(c) = rx.try_recv() {
+                    changes.refs |= c.refs;
+                    changes.files |= c.files;
+                }
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if changes.refs {
+                            this.reload(cx);
+                        } else if changes.files {
+                            this.refresh_changes(cx);
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Reads only the uncommitted changes again.
+    fn refresh_changes(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { rumbo_core::read::working(&path) })
+                .await;
+            this.update(cx, |this, cx| {
+                let Ok(work) = result else {
+                    return;
+                };
+                // The diff on screen may be stale even if the list is not.
+                let same = *this.work == work;
+                this.work = Rc::new(work);
+                this.update_changes_panel(cx);
+                this.update_conflicts(cx);
+                if same {
+                    return;
+                }
+                let changes = rumbo_core::read::merged(&this.work);
+                this.changes = Rc::new(changes);
+                if this.changes.is_empty() && this.selected == Some(Sel::Uncommitted) {
+                    this.selected = None;
+                }
+                this.rebuild_items();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Lays out the graph again (after showing or hiding branches).
+    fn relayout(&mut self, cx: &mut Context<Self>) {
+        let Some(loaded) = self.loaded.clone() else {
+            return;
+        };
+        let options = Options {
+            show_all: self.show_all,
+            colors: settings(cx).colors_of(&self.path),
+        };
+        let snap = loaded.snap.clone();
+        self.generation += 1;
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let graph = cx
+                .background_executor()
+                .spawn(async move { Graph::new(&snap, &options) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.apply(loaded.snap.clone(), graph, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn rebuild_items(&mut self) {
+        let Some(loaded) = &self.loaded else {
+            self.items = Rc::new(Vec::new());
+            return;
+        };
+        let mut items = Vec::new();
+        if !self.query.is_empty() {
+            items.extend(
+                loaded
+                    .snap
+                    .commits
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| text_matches(c, &self.query))
+                    .take(MAX_MATCHES)
+                    .map(|(i, _)| ListItem::Match(i as u32)),
+            );
+        } else {
+            if !self.changes.is_empty() {
+                items.push(ListItem::Uncommitted);
+            }
+            items.extend(
+                loaded
+                    .graph
+                    .items(&self.expanded)
+                    .into_iter()
+                    .map(|item| match item {
+                        Item::Row(r) => ListItem::Row(r),
+                        Item::Fold(range) => ListItem::Fold(range),
+                    }),
+            );
+        }
+        self.items = Rc::new(items);
+    }
+
+    fn item_sel(&self, item: &ListItem) -> Option<Sel> {
+        let loaded = self.loaded.as_ref()?;
+        Some(match item {
+            ListItem::Uncommitted => Sel::Uncommitted,
+            ListItem::Row(r) => Sel::Commit(loaded.graph.commit_of[*r]),
+            ListItem::Fold(range) => Sel::Fold(range.start),
+            ListItem::Match(c) => Sel::Commit(*c),
+        })
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        let sel = self.selected.as_ref()?;
+        self.items
+            .iter()
+            .position(|item| self.item_sel(item).as_ref() == Some(sel))
+    }
+
+    fn select(&mut self, sel: Sel, scroll: bool, cx: &mut Context<Self>) {
+        let Some(loaded) = self.loaded.clone() else {
+            return;
+        };
+        match &sel {
+            Sel::Uncommitted => {
+                self.update_changes_panel(cx);
+                self.right = Right::Changes;
+                self.panel_open = true;
+            }
+            Sel::Commit(c) => {
+                if let Some(commit) = loaded.snap.commits.get(*c as usize) {
+                    let id = commit.id.clone();
+                    self.detail.update(cx, |d, cx| d.show_commit(id, cx));
+                    self.right = Right::Detail;
+                    self.panel_open = true;
+                }
+            }
+            Sel::Fold(_) => {}
+        }
+        self.selected = Some(sel);
+        self.selected_stash = None;
+        if scroll && let Some(i) = self.selected_index() {
+            self.scroll.scroll_to_item(i, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    fn select_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.items.get(index).cloned() else {
+            return;
+        };
+        if let ListItem::Fold(range) = &item
+            && self.selected == Some(Sel::Fold(range.start))
+        {
+            self.expand(range.start, cx);
+            return;
+        }
+        if let Some(sel) = self.item_sel(&item) {
+            self.select(sel, false, cx);
+        }
+    }
+
+    fn expand(&mut self, fold_start: usize, cx: &mut Context<Self>) {
+        self.expanded.insert(fold_start);
+        if let Some(loaded) = &self.loaded {
+            self.selected = Some(Sel::Commit(loaded.graph.commit_of[fold_start]));
+        }
+        self.rebuild_items();
+        if let Some(Sel::Commit(c)) = self.selected.clone() {
+            self.select(Sel::Commit(c), true, cx);
+        }
+        cx.notify();
+    }
+
+    /// Selects a commit by id, opening its fold or showing all branches if
+    /// it is hidden.
+    fn select_commit_id(&mut self, id: &str, scroll: bool, cx: &mut Context<Self>) {
+        let Some(loaded) = self.loaded.clone() else {
+            return;
+        };
+        let Some(index) = loaded.snap.commits.iter().position(|c| c.id == id) else {
+            self.rebuild_items();
+            return;
+        };
+        match loaded.graph.row_of(index) {
+            Some(row) => {
+                if let Some(fold) = loaded.graph.fold_of(row) {
+                    self.expanded.insert(fold.start);
+                }
+                self.rebuild_items();
+                self.select(Sel::Commit(index as u32), scroll, cx);
+            }
+            None if !self.show_all => {
+                self.show_all = true;
+                self.select_after = Some(id.to_string());
+                self.relayout(cx);
+            }
+            None => self.rebuild_items(),
+        }
+    }
+
+    fn close_panel(&mut self, cx: &mut Context<Self>) {
+        if self.diff_big {
+            self.set_big(false, cx);
+        }
+        self.panel_open = false;
+        self.selected = None;
+        self.selected_stash = None;
+        cx.notify();
+    }
+
+    /// Selects a commit in the graph, keeping the right panel as it is.
+    fn reveal_commit(&mut self, id: &str, cx: &mut Context<Self>) {
+        let right = self.right;
+        let open = self.panel_open;
+        self.select_commit_id(id, true, cx);
+        if right != Right::Detail {
+            self.right = right;
+            self.panel_open = open;
+        }
+        cx.notify();
+    }
+
+    fn toggle_show_all(&mut self, cx: &mut Context<Self>) {
+        self.show_all = !self.show_all;
+        self.relayout(cx);
+        cx.notify();
+    }
+
+    // Actions.
+
+    fn on_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(-1, cx);
+    }
+
+    fn on_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(1, cx);
+    }
+
+    fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
+        let len = self.items.len();
+        if len == 0 {
+            return;
+        }
+        let next = match self.selected_index() {
+            Some(i) => (i as isize + step).clamp(0, len as isize - 1) as usize,
+            None => 0,
+        };
+        if let Some(sel) = self.items.get(next).and_then(|item| self.item_sel(item)) {
+            self.select(sel, true, cx);
+        }
+    }
+
+    fn on_open(&mut self, _: &OpenItem, _: &mut Window, cx: &mut Context<Self>) {
+        match self.selected.clone() {
+            Some(Sel::Fold(start)) => self.expand(start, cx),
+            Some(sel) => self.select(sel, true, cx),
+            None => self.move_selection(1, cx),
+        }
+    }
+
+    /// Mod+Shift+M and the diff headers' button: the diff large or back.
+    fn on_toggle_big(&mut self, _: &ToggleDiffSize, _: &mut Window, cx: &mut Context<Self>) {
+        let big = !self.diff_big && self.panel_open;
+        self.set_big(big, cx);
+    }
+
+    fn set_big(&mut self, big: bool, cx: &mut Context<Self>) {
+        self.diff_big = big;
+        self.detail.update(cx, |p, cx| p.set_big(big, cx));
+        self.changes_panel.update(cx, |p, cx| p.set_big(big, cx));
+        self.compare_panel.update(cx, |p, cx| p.set_big(big, cx));
+        self.history_panel.update(cx, |p, cx| p.set_big(big, cx));
+        self.pr_panel.update(cx, |p, cx| p.set_big(big, cx));
+        cx.notify();
+    }
+
+    /// Mod+S: saves the file being edited in the changes panel.
+    fn on_save(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes_panel.update(cx, |p, cx| p.save(window, cx));
+    }
+
+    fn on_close_panel(&mut self, _: &ClosePanel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.diff_big {
+            self.set_big(false, cx);
+            return;
+        }
+        if !self.query.is_empty() {
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+            self.query.clear();
+            self.rebuild_items();
+        }
+        self.close_panel(cx);
+        window.focus(&self.focus, cx);
+    }
+
+    fn on_search(&mut self, _: &SearchCommits, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    fn on_reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
+        self.reload(cx);
+    }
+
+    pub fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.open[section as usize] = true;
+        match section {
+            Section::Changes => {
+                self.open_changes(cx);
+                self.changes_panel
+                    .update(cx, |p, cx| p.focus_list(window, cx));
+            }
+            Section::Branches => self.branch_filter.update(cx, |s, cx| s.focus(window, cx)),
+            Section::PullRequests => self.show_prs(cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Shows the uncommitted changes and the commit box, even when there
+    /// are no changes (to amend the last commit's message).
+    fn open_changes(&mut self, cx: &mut Context<Self>) {
+        if !self.changes.is_empty() {
+            self.select(Sel::Uncommitted, true, cx);
+        } else {
+            self.selected = None;
+            self.update_changes_panel(cx);
+            self.right = Right::Changes;
+            self.panel_open = true;
+            cx.notify();
+        }
+    }
+
+    fn on_stage_all(&mut self, _: &StageAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_changes(cx);
+        self.changes_panel
+            .update(cx, |p, cx| p.stage_all(window, cx));
+    }
+
+    fn on_commit(&mut self, _: &Commit, window: &mut Window, cx: &mut Context<Self>) {
+        let showing = self.panel_open && self.right == Right::Changes;
+        self.open_changes(cx);
+        self.changes_panel.update(cx, |p, cx| {
+            if showing {
+                p.commit(window, cx)
+            } else {
+                p.focus_summary(window, cx)
+            }
+        });
+    }
+
+    fn on_amend(&mut self, _: &Amend, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_changes(cx);
+        self.changes_panel
+            .update(cx, |p, cx| p.amend_shortcut(window, cx));
+    }
+
+    fn on_discard(&mut self, _: &Discard, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel_open && self.right == Right::Changes {
+            self.changes_panel
+                .update(cx, |p, cx| p.discard_selected(window, cx));
+        }
+    }
+
+    // Branches and tags.
+
+    fn refs(&self) -> Vec<Ref> {
+        self.loaded
+            .as_ref()
+            .map(|l| l.snap.refs.clone())
+            .unwrap_or_default()
+    }
+
+    fn current_branch(&self) -> Option<String> {
+        self.loaded
+            .as_ref()
+            .and_then(|l| l.snap.summary.current_branch.clone())
+    }
+
+    fn names_of(&self, kind: RefKind) -> Vec<String> {
+        self.refs()
+            .into_iter()
+            .filter(|r| r.kind == kind)
+            .map(|r| r.name)
+            .collect()
+    }
+
+    /// Short description of a commit: `a1b2c3d Fix the login`.
+    fn commit_label(&self, id: &str) -> String {
+        self.loaded
+            .as_ref()
+            .and_then(|l| l.snap.commits.iter().find(|c| c.id == id))
+            .map(|c| format!("{} {}", c.short_id(), c.subject))
+            .unwrap_or_else(|| id.chars().take(7).collect())
+    }
+
+    /// Asks for a name and creates a branch at `start` (a commit id or ref
+    /// name; `None` is the current commit).
+    pub fn new_branch(
+        &mut self,
+        start: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from = match &start {
+            Some((_, label)) => label.clone(),
+            None => self.current_branch().unwrap_or_else(|| t(cx, "detached")),
+        };
+        let spec = FormSpec {
+            title: t(cx, "branch-new-title"),
+            ok_label: t(cx, "branch-create"),
+            context: Some(ta(cx, "branch-new-from", [("from", from.into())])),
+            placeholder: t(cx, "branch-name"),
+            value: String::new(),
+            check: Some((t(cx, "branch-switch-after"), true)),
+            message: None,
+            existing: self.names_of(RefKind::Local),
+            free_text: false,
+        };
+        let this = cx.entity().downgrade();
+        let start = start.map(|(s, _)| s);
+        NameForm::open(spec, window, cx, move |values, window, cx| {
+            let start = start.clone();
+            this.update(cx, |this, cx| {
+                let repo = this.path.clone();
+                let name = values.name.clone();
+                let switch = values.checked;
+                spawn_op(
+                    window,
+                    cx,
+                    move || {
+                        rumbo_core::write::create_branch(&repo, &name, start.as_deref(), switch)
+                    },
+                    move |this, result, window, cx| {
+                        match result {
+                            Ok(()) => {
+                                let id = if switch {
+                                    "branch-switched"
+                                } else {
+                                    "branch-created"
+                                };
+                                notify_ok(
+                                    window,
+                                    ta(cx, id, [("name", values.name.clone().into())]),
+                                    cx,
+                                );
+                            }
+                            Err(e) => show_error(window, t(cx, "error-title-branch"), &e, cx),
+                        }
+                        this.reload(cx);
+                    },
+                );
+            })
+            .ok();
+        });
+    }
+
+    /// Switches to a branch (a remote one gets a local branch).
+    pub fn switch_to(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_then(name, None, window, cx);
+    }
+
+    /// Switches to a branch, then runs `then` if it worked.
+    pub(crate) fn switch_then(
+        &mut self,
+        name: String,
+        then: Option<repo_ops::AfterPush>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_branch().as_deref() == Some(name.as_str()) {
+            if let Some(then) = then {
+                then(self, window, cx);
+            }
+            return;
+        }
+        let repo = self.path.clone();
+        let carry = !self.changes.is_empty();
+        let target = name.clone();
+        spawn_op(
+            window,
+            cx,
+            move || rumbo_core::write::switch_branch(&repo, &target),
+            move |this, result, window, cx| {
+                match result {
+                    Ok(()) => {
+                        let id = if carry {
+                            "branch-switched-carry"
+                        } else {
+                            "branch-switched"
+                        };
+                        notify_ok(window, ta(cx, id, [("name", name.into())]), cx);
+                        this.reload(cx);
+                        if let Some(then) = then {
+                            then(this, window, cx);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        let title = ta(cx, "error-title-switch", [("name", name.into())]);
+                        show_error(window, title, &e, cx);
+                    }
+                }
+                this.reload(cx);
+            },
+        );
+    }
+
+    fn rename_branch(&mut self, old: String, window: &mut Window, cx: &mut Context<Self>) {
+        let spec = FormSpec {
+            title: ta(cx, "branch-rename-title", [("name", old.clone().into())]),
+            ok_label: t(cx, "rename"),
+            context: None,
+            placeholder: t(cx, "branch-name"),
+            value: old.clone(),
+            check: None,
+            message: None,
+            existing: self
+                .names_of(RefKind::Local)
+                .into_iter()
+                .filter(|n| *n != old)
+                .collect(),
+            free_text: false,
+        };
+        let this = cx.entity().downgrade();
+        NameForm::open(spec, window, cx, move |values, window, cx| {
+            let old = old.clone();
+            this.update(cx, |this, cx| {
+                if values.name == old {
+                    return;
+                }
+                let repo = this.path.clone();
+                let new = values.name.clone();
+                spawn_op(
+                    window,
+                    cx,
+                    move || rumbo_core::write::rename_branch(&repo, &old, &new),
+                    move |this, result, window, cx| {
+                        match result {
+                            Ok(()) => notify_ok(
+                                window,
+                                ta(cx, "branch-renamed", [("name", values.name.into())]),
+                                cx,
+                            ),
+                            Err(e) => show_error(window, t(cx, "error-title-branch"), &e, cx),
+                        }
+                        this.reload(cx);
+                    },
+                );
+            })
+            .ok();
+        });
+    }
+
+    fn delete_branch(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let title = ta(cx, "branch-delete-title", [("name", name.clone().into())]);
+        confirm(
+            window,
+            title,
+            t(cx, "branch-delete-body"),
+            t(cx, "delete"),
+            true,
+            cx,
+            move |window, cx| {
+                let name = name.clone();
+                this.update(cx, |this, cx| {
+                    this.run_delete_branch(name, false, window, cx)
+                })
+                .ok();
+            },
+        );
+    }
+
+    fn run_delete_branch(
+        &mut self,
+        name: String,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.path.clone();
+        let target = name.clone();
+        spawn_op(
+            window,
+            cx,
+            move || rumbo_core::write::delete_branch(&repo, &target, force),
+            move |this, result, window, cx| {
+                match result {
+                    Ok(()) => notify_ok(
+                        window,
+                        ta(cx, "branch-deleted", [("name", name.into())]),
+                        cx,
+                    ),
+                    Err(e) if rumbo_core::problem::of(&e) == Problem::NotMerged && !force => {
+                        // Losing commits needs a second, explicit yes.
+                        let weak = cx.entity().downgrade();
+                        let title = ta(
+                            cx,
+                            "branch-delete-unmerged-title",
+                            [("name", name.clone().into())],
+                        );
+                        confirm(
+                            window,
+                            title,
+                            t(cx, "branch-delete-unmerged-body"),
+                            t(cx, "branch-delete-force"),
+                            true,
+                            cx,
+                            move |window, cx| {
+                                let name = name.clone();
+                                weak.update(cx, |this, cx| {
+                                    this.run_delete_branch(name, true, window, cx)
+                                })
+                                .ok();
+                            },
+                        );
+                    }
+                    Err(e) => show_error(window, t(cx, "error-title-branch"), &e, cx),
+                }
+                this.reload(cx);
+            },
+        );
+    }
+
+    fn new_tag(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
+        let spec = FormSpec {
+            title: t(cx, "tag-new-title"),
+            ok_label: t(cx, "tag-create"),
+            context: Some(ta(
+                cx,
+                "tag-on",
+                [("commit", self.commit_label(&target).into())],
+            )),
+            placeholder: t(cx, "tag-name"),
+            value: String::new(),
+            check: Some((t(cx, "tag-annotated"), false)),
+            message: Some(t(cx, "tag-message")),
+            existing: self.names_of(RefKind::Tag),
+            free_text: false,
+        };
+        let this = cx.entity().downgrade();
+        NameForm::open(spec, window, cx, move |values, window, cx| {
+            let target = target.clone();
+            this.update(cx, |this, cx| {
+                let repo = this.path.clone();
+                let name = values.name.clone();
+                // An annotated tag needs a message; use the name if empty.
+                let message = values.checked.then(|| {
+                    if values.message.trim().is_empty() {
+                        values.name.clone()
+                    } else {
+                        values.message.clone()
+                    }
+                });
+                spawn_op(
+                    window,
+                    cx,
+                    move || {
+                        rumbo_core::write::create_tag(&repo, &name, &target, message.as_deref())
+                    },
+                    move |this, result, window, cx| {
+                        match result {
+                            Ok(()) => notify_ok(
+                                window,
+                                ta(cx, "tag-created", [("name", values.name.into())]),
+                                cx,
+                            ),
+                            Err(e) => show_error(window, t(cx, "error-title-tag"), &e, cx),
+                        }
+                        this.reload(cx);
+                    },
+                );
+            })
+            .ok();
+        });
+    }
+
+    fn delete_tag(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let title = ta(cx, "tag-delete-title", [("name", name.clone().into())]);
+        confirm(
+            window,
+            title,
+            t(cx, "tag-delete-body"),
+            t(cx, "delete"),
+            true,
+            cx,
+            move |window, cx| {
+                let name = name.clone();
+                this.update(cx, |this, cx| {
+                    let repo = this.path.clone();
+                    let target = name.clone();
+                    spawn_op(
+                        window,
+                        cx,
+                        move || rumbo_core::write::delete_tag(&repo, &target),
+                        move |this, result, window, cx| {
+                            match result {
+                                Ok(()) => notify_ok(
+                                    window,
+                                    ta(cx, "tag-deleted", [("name", name.into())]),
+                                    cx,
+                                ),
+                                Err(e) => show_error(window, t(cx, "error-title-tag"), &e, cx),
+                            }
+                            this.reload(cx);
+                        },
+                    );
+                })
+                .ok();
+            },
+        );
+    }
+
+    /// The context menu of a branch or tag in the left column.
+    fn ref_menu(
+        weak: WeakEntity<Self>,
+        r: Ref,
+        current: Option<String>,
+        cx: &App,
+        menu: PopupMenu,
+    ) -> PopupMenu {
+        let item = |label: &str| PopupMenuItem::new(t(cx, label));
+        let on = |f: fn(&mut Self, Ref, &mut Window, &mut Context<Self>)| {
+            let (weak, r) = (weak.clone(), r.clone());
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let r = r.clone();
+                weak.update(cx, |this, cx| f(this, r, window, cx)).ok();
+            }
+        };
+        let is_current = r.kind == RefKind::Local && current.as_deref() == Some(r.name.as_str());
+        let from = |this: &mut Self, r: Ref, w: &mut Window, cx: &mut Context<Self>| {
+            this.new_branch(Some((r.name.clone(), r.name.clone())), w, cx)
+        };
+        // Merge, rebase and compare with the current branch.
+        let integrate = |menu: PopupMenu| -> PopupMenu {
+            let Some(cur) = current.clone() else {
+                return menu;
+            };
+            if is_current {
+                return menu.separator().item(
+                    item("branch-compare-other")
+                        .on_click(on(|this, _, _, cx| this.compare_with(None, cx))),
+                );
+            }
+            let args = |id: &str| ta(cx, id, [("current", cur.clone().into())]);
+            menu.separator()
+                .item(
+                    PopupMenuItem::new(args("branch-merge-into"))
+                        .on_click(on(|this, r, w, cx| this.merge_branch(r.name, w, cx))),
+                )
+                .item(
+                    PopupMenuItem::new(args("branch-rebase-onto"))
+                        .on_click(on(|this, r, w, cx| this.rebase_onto(r.name, w, cx))),
+                )
+                .item(
+                    item("branch-compare")
+                        .on_click(on(|this, r, _, cx| this.compare_with(Some(r.name), cx))),
+                )
+        };
+        match r.kind {
+            RefKind::Local => menu
+                .item(
+                    item("branch-switch")
+                        .disabled(is_current)
+                        .on_click(on(|this, r, w, cx| this.switch_to(r.name, w, cx))),
+                )
+                .item(item("branch-create-from").on_click(on(from)))
+                .item(
+                    item("tag-create-here")
+                        .on_click(on(|this, r, w, cx| this.new_tag(r.target, w, cx))),
+                )
+                .map(integrate)
+                .separator()
+                .item(
+                    item("branch-rename")
+                        .on_click(on(|this, r, w, cx| this.rename_branch(r.name, w, cx))),
+                )
+                .item(
+                    item("branch-delete")
+                        .disabled(is_current)
+                        .on_click(on(|this, r, w, cx| this.delete_branch(r.name, w, cx))),
+                ),
+            RefKind::Remote => menu
+                .item(item("branch-switch").on_click(on(|this, r, w, cx| {
+                    let name = branch_name(&r).to_string();
+                    this.switch_to(name, w, cx)
+                })))
+                .item(item("branch-create-from").on_click(on(from)))
+                .map(integrate),
+            RefKind::Tag => menu
+                .item(item("branch-create-from").on_click(on(from)))
+                .item(
+                    item("tag-push")
+                        .on_click(on(|this, r, w, cx| this.push_tags(Some(r.name), w, cx))),
+                )
+                .separator()
+                .item(
+                    item("tag-delete")
+                        .on_click(on(|this, r, w, cx| this.delete_tag(r.name, w, cx))),
+                ),
+        }
+    }
+
+    /// The context menu of a commit in the graph.
+    fn commit_menu(
+        weak: WeakEntity<Self>,
+        id: String,
+        label: String,
+        branches: Vec<String>,
+        cx: &App,
+        mut menu: PopupMenu,
+    ) -> PopupMenu {
+        {
+            let (weak, id, label) = (weak.clone(), id.clone(), label.clone());
+            menu = menu.item(PopupMenuItem::new(t(cx, "branch-create-here")).on_click(
+                move |_, window, cx| {
+                    let start = Some((id.clone(), label.clone()));
+                    weak.update(cx, |this, cx| this.new_branch(start, window, cx))
+                        .ok();
+                },
+            ));
+        }
+        {
+            let (weak, id) = (weak.clone(), id.clone());
+            menu = menu.item(PopupMenuItem::new(t(cx, "tag-create-here")).on_click(
+                move |_, window, cx| {
+                    let id = id.clone();
+                    weak.update(cx, |this, cx| this.new_tag(id, window, cx))
+                        .ok();
+                },
+            ));
+        }
+        if !branches.is_empty() {
+            menu = menu.separator();
+            for name in branches {
+                let weak = weak.clone();
+                let label =
+                    crate::state::ta(cx, "branch-switch-to", [("name", name.clone().into())]);
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let name = name.clone();
+                    weak.update(cx, |this, cx| this.switch_to(name, window, cx))
+                        .ok();
+                }));
+            }
+        }
+        menu.separator()
+            .item(
+                PopupMenuItem::new(t(cx, "copy-commit-id")).on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                }),
+            )
+    }
+
+    // Command palette.
+
+    fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(palette) = &self.palette {
+            palette.update(cx, |p, cx| p.set_mode(mode, window, cx));
+            return;
+        }
+        let Some(loaded) = self.loaded.clone() else {
+            return;
+        };
+        let commits = Arc::new(loaded.snap.commits.clone());
+        let refs = loaded.snap.refs.clone();
+        let current = loaded.snap.summary.current_branch.clone();
+        let focus = self.focus.clone();
+        let palette = cx.new(|cx| Palette::new(mode, refs, current, commits, focus, window, cx));
+        let sub = cx.subscribe_in(
+            &palette,
+            window,
+            |this, _, event: &PaletteEvent, window, cx| {
+                this.close_palette(window, cx);
+                match event {
+                    PaletteEvent::Close => this.purpose = Purpose::Switch,
+                    PaletteEvent::Action(action) => {
+                        let purpose = if action.partial_eq(&SwitchBranch) {
+                            Some(Purpose::Switch)
+                        } else if action.partial_eq(&MergeBranch) {
+                            Some(Purpose::Merge)
+                        } else if action.partial_eq(&RebaseBranch) {
+                            Some(Purpose::Rebase)
+                        } else if action.partial_eq(&CompareBranches) {
+                            Some(Purpose::Compare)
+                        } else {
+                            None
+                        };
+                        if let Some(purpose) = purpose {
+                            this.pick_branch(purpose, window, cx);
+                        } else {
+                            window.dispatch_action(action.boxed_clone(), cx);
+                        }
+                    }
+                    PaletteEvent::Branch(name) => {
+                        let name = name.clone();
+                        match std::mem::replace(&mut this.purpose, Purpose::Switch) {
+                            Purpose::Switch => this.switch_to(name, window, cx),
+                            Purpose::Merge => this.merge_branch(name, window, cx),
+                            Purpose::Rebase => this.rebase_onto(name, window, cx),
+                            Purpose::Compare => this.compare_with(Some(name), cx),
+                        }
+                    }
+                    PaletteEvent::Commit(id) => this.select_commit_id(id, true, cx),
+                }
+            },
+        );
+        self.palette = Some(palette);
+        self._palette_sub = Some(sub);
+        cx.notify();
+    }
+
+    /// Opens the palette to pick a branch for `purpose`.
+    fn pick_branch(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = match purpose {
+            Purpose::Switch => PaletteMode::Branches,
+            Purpose::Merge => PaletteMode::Merge,
+            Purpose::Rebase => PaletteMode::Rebase,
+            Purpose::Compare => PaletteMode::Compare,
+        };
+        self.open_palette(mode, window, cx);
+        self.purpose = purpose;
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        self._palette_sub = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Selected commit id and its label, for "create branch" with Mod+Shift+B.
+    fn selected_start(&self) -> Option<(String, String)> {
+        let id = self.selected_id()?;
+        let label = self.commit_label(&id);
+        Some((id, label))
+    }
+
+    /// Alt+Up / Alt+Down: previous or next conflict.
+    fn conflict_step(&mut self, step: isize, cx: &mut Context<Self>) {
+        if !self.in_conflict() {
+            return;
+        }
+        if !(self.panel_open && self.right == Right::Conflicts) {
+            self.show_conflicts(cx);
+            return;
+        }
+        self.conflicts_panel.update(cx, |p, cx| p.step(step, cx));
+    }
+
+    /// Alt+1 / 2 / 3: resolve the chosen conflict.
+    fn conflict_pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel_open && self.right == Right::Conflicts {
+            self.conflicts_panel
+                .update(cx, |p, cx| p.pick_current(pick, window, cx));
+        }
+    }
+
+    // Rendering.
+
+    fn status_lines(&self, repo: &RepoSummary, cx: &App) -> Vec<String> {
+        let mut out = Vec::new();
+        match &repo.base_branch {
+            Some(base) if Some(base) != repo.current_branch.as_ref() => {
+                let base = base.as_str();
+                out.push(ta(
+                    cx,
+                    "status-ahead",
+                    [("count", repo.ahead.into()), ("base", base.into())],
+                ));
+                out.push(ta(
+                    cx,
+                    "status-behind",
+                    [("count", repo.behind.into()), ("base", base.into())],
+                ));
+            }
+            Some(_) => out.push(t(cx, "status-on-base")),
+            None => out.push(t(cx, "status-no-base")),
+        }
+        out.push(match (repo.unpushed, repo.unpulled) {
+            (Some(up), Some(down)) => ta(
+                cx,
+                "status-sync",
+                [("push", up.into()), ("pull", down.into())],
+            ),
+            _ => t(cx, "status-no-upstream"),
+        });
+        out.push(match self.changes.len() {
+            0 => t(cx, "status-no-changes"),
+            n => ta(cx, "status-changed-files", [("count", n.into())]),
+        });
+        out
+    }
+
+    fn section_header(
+        &self,
+        section: Section,
+        title: String,
+        count: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let open = self.open[section as usize];
+        let (muted_fg, hover, muted) = (theme.muted_foreground, theme.list_hover, theme.muted);
+        let header = h_flex().id(("section", section as usize));
+        let header = if section == Section::PullRequests {
+            self.pr_drop(header, cx)
+        } else {
+            header
+        };
+        header
+            .px_3()
+            .h(px(28.0))
+            .gap_1()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open[section as usize] = !this.open[section as usize];
+                if section == Section::Changes {
+                    this.open[0] = true;
+                    this.open_changes(cx);
+                }
+                if section == Section::PullRequests && this.open[section as usize] {
+                    this.ensure_prs(cx);
+                }
+                cx.notify();
+            }))
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .xsmall()
+                .text_color(muted_fg),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted_fg)
+                    .child(title.to_uppercase()),
+            )
+            .when_some(count.filter(|c| *c > 0), |d, c| {
+                d.child(
+                    div()
+                        .px_1p5()
+                        .rounded_full()
+                        .bg(muted)
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(c.to_string()),
+                )
+            })
+            .when(section == Section::Stash && self.loaded.is_some(), |d| {
+                d.child(
+                    Button::new("new-stash")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .tooltip(t(cx, "stash-save-title"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.save_stash(window, cx)
+                        })),
+                )
+            })
+            .when(section == Section::PullRequests, |d| {
+                d.children(self.pr_header_buttons(cx))
+            })
+            .when(section == Section::Branches && self.loaded.is_some(), |d| {
+                d.child(
+                    Button::new("new-branch")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .tooltip(t(cx, "branch-new"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.new_branch(None, window, cx)
+                        })),
+                )
+            })
+    }
+
+    fn branch_row(
+        &self,
+        r: &Ref,
+        graph: &Graph,
+        current: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let dark = theme.is_dark();
+        let (hover, muted_fg, active) =
+            (theme.list_hover, theme.muted_foreground, theme.list_active);
+        let name = branch_of(r);
+        let is_current = r.kind == RefKind::Local && Some(r.name.as_str()) == current;
+        let merged = name.is_some_and(|n| graph.merged.contains(n));
+        let slot = graph.slot(name);
+        let color = if slot == Slot::Unknown && r.kind == RefKind::Tag {
+            muted_fg
+        } else {
+            slot_color(slot, dark)
+        };
+        let target = r.target.clone();
+        let selected = match (&self.selected, &self.loaded) {
+            (Some(Sel::Commit(c)), Some(l)) => l
+                .snap
+                .commits
+                .get(*c as usize)
+                .is_some_and(|c| c.id == target),
+            _ => false,
+        };
+        let id = SharedString::from(format!("ref-{:?}-{}", r.kind, r.name));
+        let weak = cx.entity().downgrade();
+        let menu_ref = r.clone();
+        let menu_current = current.map(str::to_string);
+        let switch_name = match r.kind {
+            RefKind::Tag => None,
+            _ => Some(branch_name(r).to_string()),
+        };
+        let row = h_flex()
+            .id(id)
+            .pl(px(28.0))
+            .pr_3()
+            .h(px(26.0))
+            .gap_2()
+            .rounded_md()
+            .text_sm()
+            .cursor_pointer()
+            .when(selected, |d| d.bg(active))
+            .hover(move |s| s.bg(hover))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // Double click switches to the branch.
+                if event.click_count() >= 2
+                    && let Some(name) = switch_name.clone()
+                {
+                    this.switch_to(name, window, cx);
+                } else {
+                    this.select_commit_id(&target, true, cx);
+                }
+            }))
+            .child(if r.kind == RefKind::Tag {
+                div()
+                    .flex_none()
+                    .size(px(7.0))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(color)
+            } else if is_current {
+                div()
+                    .flex_none()
+                    .size(px(9.0))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(color)
+            } else {
+                div().flex_none().size(px(7.0)).rounded_full().bg(color)
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .when(merged, |d| d.text_color(muted_fg))
+                    .child(r.name.clone()),
+            )
+            .when(merged, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(t(cx, "merged")),
+                )
+            });
+        let row = if r.kind == RefKind::Tag {
+            row
+        } else {
+            self.branch_dnd(row, branch_col::BranchRef::of(r), color, cx)
+        };
+        row.context_menu(move |menu, _, cx| {
+            Self::ref_menu(
+                weak.clone(),
+                menu_ref.clone(),
+                menu_current.clone(),
+                cx,
+                menu,
+            )
+        })
+    }
+
+    fn stash_row(&self, stash: &Stash, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (hover, muted_fg, active) =
+            (theme.list_hover, theme.muted_foreground, theme.list_active);
+        let selected = self.selected_stash == Some(stash.index) && self.panel_open;
+        let strings = i18n(cx);
+        let weak = cx.entity().downgrade();
+        let (show, menu_stash) = (stash.clone(), stash.clone());
+        h_flex()
+            .id(("stash", stash.index))
+            .pl(px(28.0))
+            .pr_3()
+            .h(px(26.0))
+            .gap_2()
+            .rounded_md()
+            .text_sm()
+            .cursor_pointer()
+            .when(selected, |d| d.bg(active))
+            .hover(move |s| s.bg(hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.show_stash(&show, cx)))
+            .child(Icon::new(IconName::Inbox).xsmall().text_color(muted_fg))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(stash.message.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(strings.ago(stash.time)),
+            )
+            .context_menu(move |menu, _, cx| {
+                let item = |label: &str| PopupMenuItem::new(t(cx, label));
+                let on = |f: fn(&mut Self, Stash, &mut Window, &mut Context<Self>)| {
+                    let (weak, stash) = (weak.clone(), menu_stash.clone());
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        let stash = stash.clone();
+                        weak.update(cx, |this, cx| f(this, stash, window, cx)).ok();
+                    }
+                };
+                menu.item(
+                    item("stash-apply")
+                        .on_click(on(|this, s, w, cx| this.apply_stash(s, false, w, cx))),
+                )
+                .item(
+                    item("stash-pop")
+                        .on_click(on(|this, s, w, cx| this.apply_stash(s, true, w, cx))),
+                )
+                .item(item("stash-view").on_click(on(|this, s, _, cx| this.show_stash(&s, cx))))
+                .separator()
+                .item(item("stash-drop").on_click(on(|this, s, w, cx| this.drop_stash(s, w, cx))))
+            })
+    }
+
+    /// The bar over the graph while a merge or rebase waits for conflicts.
+    fn render_banner(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (warning, fg, muted_fg) = (theme.warning, theme.foreground, theme.muted_foreground);
+        let key = operation_key(self.op_state.as_ref());
+        let files = self.conflicted.len();
+        let subject = self
+            .op_state
+            .as_ref()
+            .and_then(|s| s.subject.clone())
+            .unwrap_or_default();
+        let remote = self.op_state.as_ref().is_some_and(|s| s.from_remote);
+        let banner = if remote {
+            "banner-merge-remote".to_string()
+        } else {
+            format!("banner-{key}")
+        };
+        let mut title = ta(cx, &banner, [("name", subject.into())]);
+        if let Some((step, total)) = self.op_state.as_ref().and_then(|s| s.step) {
+            title.push_str(&format!(" · {step}/{total}"));
+        }
+        let detail = if files == 0 {
+            t(cx, &format!("banner-ready-{key}"))
+        } else {
+            ta(cx, "banner-conflicts", [("count", files.into())])
+        };
+        let busy = self.is_busy();
+        h_flex()
+            .flex_none()
+            .mx_3()
+            .mt_2()
+            .px_3()
+            .py_2()
+            .gap_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(warning.opacity(0.5))
+            .bg(warning.opacity(0.10))
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .small()
+                    .text_color(warning),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child(title),
+                    )
+                    .child(div().text_xs().text_color(muted_fg).child(detail)),
+            )
+            .when(files > 0, |d| {
+                d.child(
+                    Button::new("banner-resolve")
+                        .small()
+                        .primary()
+                        .label(t(cx, "banner-resolve"))
+                        .on_click(cx.listener(|this, _, _, cx| this.show_conflicts(cx))),
+                )
+            })
+            .when(files == 0 && self.op_state.is_some(), |d| {
+                d.child(
+                    Button::new("banner-continue")
+                        .small()
+                        .primary()
+                        .label(t(cx, &format!("continue-{key}")))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, w, cx| this.continue_operation(w, cx))),
+                )
+            })
+            .child(
+                Button::new("banner-abort")
+                    .small()
+                    .ghost()
+                    .label(t(cx, &format!("abort-{key}")))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, w, cx| this.abort_operation(w, cx))),
+            )
+    }
+
+    fn render_left(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let dark = theme.is_dark();
+        let (muted_fg, hover, sidebar, border) = (
+            theme.muted_foreground,
+            theme.list_hover,
+            theme.sidebar,
+            theme.sidebar_border,
+        );
+        let loaded = self.loaded.clone();
+        let mut col = v_flex().py_2().gap_0p5();
+
+        // Changes.
+        let changes = self.changes.clone();
+        col = col.child(self.section_header(
+            Section::Changes,
+            t(cx, "section-changes"),
+            Some(changes.len()),
+            cx,
+        ));
+        if self.open[Section::Changes as usize] {
+            if changes.is_empty() {
+                col = col.child(
+                    div()
+                        .pl(px(28.0))
+                        .pb_1()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(t(cx, "nothing-to-commit")),
+                );
+            } else {
+                for (i, change) in changes.iter().take(8).enumerate() {
+                    let path = change.path.clone();
+                    let name = change
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string();
+                    col = col.child(
+                        h_flex()
+                            .id(("change", i))
+                            .pl(px(28.0))
+                            .pr_3()
+                            .h(px(24.0))
+                            .gap_2()
+                            .rounded_md()
+                            .text_sm()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select(Sel::Uncommitted, true, cx);
+                                this.changes_panel.update(cx, |p, cx| {
+                                    p.select_path(&path, window, cx);
+                                    p.focus_list(window, cx);
+                                });
+                            }))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(10.0))
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(change_color(change.kind, dark))
+                                    .child(change_letter(change.kind)),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(name)),
+                    );
+                }
+                if changes.len() > 8 {
+                    col = col.child(
+                        div()
+                            .pl(px(28.0))
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(format!("+{}", changes.len() - 8)),
+                    );
+                }
+            }
+        }
+
+        // Branches.
+        let refs: Vec<Ref> = loaded
+            .as_ref()
+            .map(|l| l.snap.refs.clone())
+            .unwrap_or_default();
+        let filter = self.filter.clone();
+        let wanted = |r: &&Ref| filter.is_empty() || r.name.to_lowercase().contains(&filter);
+        let local: Vec<&Ref> = refs
+            .iter()
+            .filter(|r| r.kind == RefKind::Local)
+            .filter(wanted)
+            .collect();
+        let remote: Vec<&Ref> = refs
+            .iter()
+            .filter(|r| r.kind == RefKind::Remote)
+            .filter(wanted)
+            .collect();
+        let tags: Vec<&Ref> = refs
+            .iter()
+            .filter(|r| r.kind == RefKind::Tag)
+            .filter(wanted)
+            .collect();
+        col = col.child(self.section_header(
+            Section::Branches,
+            t(cx, "section-branches"),
+            Some(refs.iter().filter(|r| r.kind == RefKind::Local).count()),
+            cx,
+        ));
+        if self.open[Section::Branches as usize] {
+            col = col.child(
+                v_flex()
+                    .pl(px(24.0))
+                    .pr_3()
+                    .py_1()
+                    .gap_1p5()
+                    .child(
+                        Input::new(&self.branch_filter)
+                            .xsmall()
+                            .prefix(Icon::new(IconName::Search).xsmall().text_color(muted_fg)),
+                    )
+                    .child(
+                        Checkbox::new("show-all")
+                            .xsmall()
+                            .checked(self.show_all)
+                            .label(t(cx, "show-all-branches"))
+                            .on_click(
+                                cx.listener(|this, _: &bool, _, cx| this.toggle_show_all(cx)),
+                            ),
+                    ),
+            );
+            if let Some(loaded) = &loaded {
+                let graph = loaded.graph.clone();
+                let current = loaded.snap.summary.current_branch.clone();
+                for r in &local {
+                    col = col.child(self.branch_row(r, &graph, current.as_deref(), cx));
+                }
+                if (self.show_all || !filter.is_empty()) && !remote.is_empty() {
+                    col = col.child(
+                        div()
+                            .pl(px(28.0))
+                            .pt_1()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(t(cx, "branches-remote")),
+                    );
+                    for r in remote.iter().take(300) {
+                        col = col.child(self.branch_row(r, &graph, current.as_deref(), cx));
+                    }
+                }
+            }
+        }
+
+        // Pull requests (only fetched once the section is opened).
+        let pr_count = match &self.prs.status {
+            pr_ops::PrStatus::Ready(list) => Some(list.len()),
+            _ => None,
+        };
+        col = col.child(self.section_header(
+            Section::PullRequests,
+            t(cx, "section-prs"),
+            pr_count,
+            cx,
+        ));
+        if self.open[Section::PullRequests as usize] {
+            col = col.children(self.render_prs(cx));
+        }
+
+        // Stash.
+        let stashes = self.stashes.clone();
+        col = col.child(self.section_header(
+            Section::Stash,
+            t(cx, "section-stash"),
+            Some(stashes.len()),
+            cx,
+        ));
+        if self.open[Section::Stash as usize] {
+            if stashes.is_empty() {
+                col = col.child(
+                    div()
+                        .pl(px(28.0))
+                        .pr_3()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(t(cx, "stash-empty")),
+                );
+            }
+            for stash in stashes.iter().take(100) {
+                col = col.child(self.stash_row(stash, cx));
+            }
+        }
+
+        // Tags.
+        col = col.child(self.section_header(
+            Section::Tags,
+            t(cx, "section-tags"),
+            Some(refs.iter().filter(|r| r.kind == RefKind::Tag).count()),
+            cx,
+        ));
+        if self.open[Section::Tags as usize] {
+            if tags.is_empty() {
+                col = col.child(
+                    div()
+                        .pl(px(28.0))
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(t(cx, "no-tags")),
+                );
+            } else if let Some(loaded) = &loaded {
+                let graph = loaded.graph.clone();
+                for r in tags.iter().rev().take(200) {
+                    col = col.child(self.branch_row(r, &graph, None, cx));
+                }
+            }
+        }
+
+        div()
+            .relative()
+            .size_full()
+            .bg(sidebar)
+            .border_r_1()
+            .border_color(border)
+            .child(
+                div()
+                    .id("left")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.left_scroll)
+                    .px_1()
+                    .child(col),
+            )
+            .vertical_scrollbar(&self.left_scroll)
+    }
+
+    fn render_rows(
+        &mut self,
+        range: Range<usize>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(loaded) = self.loaded.clone() else {
+            return Vec::new();
+        };
+        let items = self.items.clone();
+        let theme = cx.theme();
+        let dark = theme.is_dark();
+        let (bg, muted_fg, hover, active, fg, border) = (
+            theme.background,
+            theme.muted_foreground,
+            theme.list_hover,
+            theme.list_active,
+            theme.foreground,
+            theme.border,
+        );
+        let mono = theme.mono_font_family.clone();
+        let graph = &loaded.graph;
+        let snap = &loaded.snap;
+        let width = graph_width(graph.lanes_used);
+        let current = snap.summary.current_branch.clone();
+        let head = snap.summary.head.clone();
+        let strings = i18n(cx);
+        let selected_index = self.selected_index();
+        let base = snap.summary.base_branch.clone();
+        range
+            .filter_map(|i| {
+                let item = items.get(i)?;
+                let selected = selected_index == Some(i);
+                let row = h_flex()
+                    .id(("item", i))
+                    .w_full()
+                    .h(px(ROW_HEIGHT))
+                    .pr_3()
+                    .gap_2()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(active))
+                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.select_item(i, cx);
+                    }));
+                Some(match item {
+                    ListItem::Uncommitted => {
+                        let lane = head
+                            .as_deref()
+                            .and_then(|h| snap.commits.iter().position(|c| c.id == h))
+                            .and_then(|c| graph.row_of(c))
+                            .map_or(0, |r| graph.rows[r].lane);
+                        let color = pending(dark);
+                        row.child(empty_labels())
+                            .child(graph_paint::node_cell(lane, color, true, width, bg))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(color)
+                                    .child(ta(
+                                        cx,
+                                        "uncommitted",
+                                        [("count", self.changes.len().into())],
+                                    )),
+                            )
+                            .into_any_element()
+                    }
+                    ListItem::Fold(range) => {
+                        let first = &graph.rows[range.start];
+                        row.child(empty_labels())
+                            .child(graph_paint::fold_cell(first, width, dark))
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .px_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(border)
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(Icon::new(IconName::ChevronsUpDown).xsmall())
+                                    .child(ta(
+                                        cx,
+                                        "folded-commits",
+                                        [("count", range.len().into())],
+                                    )),
+                            )
+                            .into_any_element()
+                    }
+                    ListItem::Row(_) | ListItem::Match(_) => {
+                        let (c, graph_row) = match item {
+                            ListItem::Row(r) => (graph.commit_of[*r], Some(*r)),
+                            ListItem::Match(c) => (*c, None),
+                            _ => unreachable!(),
+                        };
+                        let commit = &snap.commits[c as usize];
+                        let is_head = head.as_deref() == Some(commit.id.as_str());
+                        let refs: Vec<&Ref> = graph
+                            .refs_at
+                            .get(&c)
+                            .map(|v| v.iter().map(|&i| &snap.refs[i as usize]).collect())
+                            .unwrap_or_default();
+                        let at: &[u32] = graph.refs_at.get(&c).map_or(&[], |v| v.as_slice());
+                        let remote_names: Vec<String> =
+                            self.remotes.iter().map(|(n, _)| n.clone()).collect();
+                        let labels = labels_at(
+                            &snap.refs,
+                            at,
+                            current.as_deref(),
+                            base.as_deref(),
+                            &remote_names,
+                        );
+                        let (label_cell, connector) = self.label_cell(i, labels, graph, cx);
+                        let (cell, dimmed) = match graph_row {
+                            Some(r) => {
+                                let paint = CommitPaint {
+                                    row: graph.rows[r].clone(),
+                                    head: is_head,
+                                    merge: commit.parents.len() > 1,
+                                    connector,
+                                };
+                                (
+                                    graph_paint::commit_cell(paint, width, dark, bg)
+                                        .into_any_element(),
+                                    graph.rows[r].dimmed,
+                                )
+                            }
+                            None => {
+                                let (lane, slot, dimmed) = graph
+                                    .row_of(c as usize)
+                                    .map(|r| {
+                                        (
+                                            graph.rows[r].lane,
+                                            graph.rows[r].slot,
+                                            graph.rows[r].dimmed,
+                                        )
+                                    })
+                                    .unwrap_or((0, Slot::Unknown, false));
+                                (
+                                    graph_paint::node_cell(
+                                        lane,
+                                        slot_color(slot, dark),
+                                        false,
+                                        width,
+                                        bg,
+                                    )
+                                    .into_any_element(),
+                                    dimmed,
+                                )
+                            }
+                        };
+                        let branches_here: Vec<String> = refs
+                            .iter()
+                            .filter(|r| {
+                                r.kind == RefKind::Local
+                                    && current.as_deref() != Some(r.name.as_str())
+                            })
+                            .map(|r| r.name.clone())
+                            .collect();
+                        let (menu_id, menu_label) = (
+                            commit.id.clone(),
+                            format!("{} {}", commit.short_id(), commit.subject),
+                        );
+                        let weak = cx.entity().downgrade();
+                        row.child(h_flex().flex_none().h_full().child(label_cell).child(cell))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(if dimmed { muted_fg } else { fg })
+                                    .when(is_head, |d| d.font_weight(FontWeight::MEDIUM))
+                                    .child(commit.subject.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(110.0))
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(commit.author.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(56.0))
+                                    .text_xs()
+                                    .font_family(mono.clone())
+                                    .text_color(muted_fg)
+                                    .child(commit.short_id().to_string()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(84.0))
+                                    .text_right()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(strings.ago(commit.time)),
+                            )
+                            .context_menu(move |menu, _, cx| {
+                                Self::commit_menu(
+                                    weak.clone(),
+                                    menu_id.clone(),
+                                    menu_label.clone(),
+                                    branches_here.clone(),
+                                    cx,
+                                    menu,
+                                )
+                            })
+                            .into_any_element()
+                    }
+                })
+            })
+            .collect()
+    }
+
+    fn render_center(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let dark = theme.is_dark();
+        let (bg, muted_fg, muted, border, danger) = (
+            theme.background,
+            theme.muted_foreground,
+            theme.muted,
+            theme.border,
+            theme.danger,
+        );
+        let mut center = v_flex().size_full().bg(bg);
+        let loaded = self.loaded.clone();
+        let strip = h_flex()
+            .flex_none()
+            .px_4()
+            .py_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(border)
+            .when_some(loaded.as_ref(), |d, loaded| {
+                let summary = &loaded.snap.summary;
+                let color = slot_color(loaded.graph.slot(summary.current_branch.as_deref()), dark);
+                let chips = self.status_lines(summary, cx).into_iter().map(|s| {
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(muted)
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(s)
+                });
+                d.child(div().flex_none().size_2().rounded_full().bg(color))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .mr_1()
+                            .child(match &summary.current_branch {
+                                Some(b) => b.clone(),
+                                None => t(cx, "detached"),
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1p5()
+                            .overflow_hidden()
+                            .children(chips),
+                    )
+            })
+            .when(loaded.is_none(), |d| d.child(div().flex_1()))
+            .child(
+                div().flex_none().w(px(240.0)).child(
+                    Input::new(&self.search)
+                        .xsmall()
+                        .prefix(Icon::new(IconName::Search).xsmall().text_color(muted_fg))
+                        .cleanable(true),
+                ),
+            );
+        center = center.child(strip);
+        if self.in_conflict() && loaded.is_some() {
+            center = center.child(self.render_banner(cx));
+        }
+
+        match &self.status {
+            Status::Failed(e) => {
+                return center.child(div().p_4().text_sm().text_color(danger).child(e.clone()));
+            }
+            Status::Loading | Status::Idle if loaded.is_none() => {
+                return center.child(
+                    div()
+                        .p_4()
+                        .text_sm()
+                        .text_color(muted_fg)
+                        .child(t(cx, "reading")),
+                );
+            }
+            _ => {}
+        }
+        let count = self.items.len();
+        if !self.query.is_empty() {
+            center = center.child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_1()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(if count == 0 {
+                        t(cx, "search-none")
+                    } else {
+                        ta(cx, "search-results", [("count", count.into())])
+                    }),
+            );
+        } else if count == 0 {
+            center = center.child(
+                div()
+                    .p_4()
+                    .text_sm()
+                    .text_color(muted_fg)
+                    .child(t(cx, "no-commits")),
+            );
+        }
+        let list = uniform_list("graph", count, cx.processor(Self::render_rows))
+            .track_scroll(&self.scroll)
+            .size_full()
+            .pb_2();
+        center.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(list)
+                .vertical_scrollbar(&self.scroll),
+        )
+    }
+}
+
+/// The branch column of a row without labels.
+fn empty_labels() -> Div {
+    div().flex_none().w(px(branch_col::LABEL_WIDTH))
+}
+
+impl RepoView {
+    fn right_panel(&self) -> AnyElement {
+        match self.right {
+            Right::Detail => self.detail.clone().into_any_element(),
+            Right::Changes => self.changes_panel.clone().into_any_element(),
+            Right::Conflicts => self.conflicts_panel.clone().into_any_element(),
+            Right::Compare => self.compare_panel.clone().into_any_element(),
+            Right::History => self.history_panel.clone().into_any_element(),
+            Right::PullRequest => self.pr_panel.clone().into_any_element(),
+        }
+    }
+}
+
+impl Render for RepoView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.loaded.is_some()
+            && let Some(started) = self.timing.take()
+        {
+            let elapsed = started.elapsed();
+            window.on_next_frame(move |_, _| {
+                log_timing(&format!(
+                    "graph on screen {:.0} ms after the read started",
+                    elapsed.as_secs_f64() * 1000.0
+                ));
+            });
+        }
+        let lang = i18n(cx).lang();
+        if self.placeholder_lang != Some(lang) {
+            self.placeholder_lang = Some(lang);
+            let (a, b) = (t(cx, "filter-branches"), t(cx, "search-commits"));
+            self.branch_filter
+                .update(cx, |s, cx| s.set_placeholder(a, window, cx));
+            self.search
+                .update(cx, |s, cx| s.set_placeholder(b, window, cx));
+        }
+        let left = self.render_left(cx);
+        let center = self.render_center(cx);
+        let border = cx.theme().border;
+        div()
+            .key_context("RepoView")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_prev))
+            .on_action(cx.listener(Self::on_next))
+            .on_action(cx.listener(Self::on_open))
+            .on_action(cx.listener(Self::on_close_panel))
+            .on_action(cx.listener(Self::on_search))
+            .on_action(cx.listener(Self::on_reload))
+            .on_action(cx.listener(Self::on_toggle_big))
+            .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(|this, _: &ShowChanges, w, cx| {
+                this.show_section(Section::Changes, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowBranches, w, cx| {
+                this.show_section(Section::Branches, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowPullRequests, w, cx| {
+                this.show_section(Section::PullRequests, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CreatePullRequest, w, cx| this.create_pr(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowStash, w, cx| this.show_section(Section::Stash, w, cx)),
+            )
+            .on_action(cx.listener(Self::on_stage_all))
+            .on_action(cx.listener(Self::on_commit))
+            .on_action(cx.listener(Self::on_amend))
+            .on_action(cx.listener(Self::on_discard))
+            .on_action(cx.listener(|this, _: &CommandPalette, w, cx| {
+                this.open_palette(PaletteMode::All, w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &SwitchBranch, w, cx| {
+                    this.pick_branch(Purpose::Switch, w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &MergeBranch, w, cx| this.pick_branch(Purpose::Merge, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &RebaseBranch, w, cx| {
+                    this.pick_branch(Purpose::Rebase, w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CompareBranches, w, cx| {
+                this.pick_branch(Purpose::Compare, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Fetch, w, cx| this.fetch(w, cx)))
+            .on_action(cx.listener(|this, _: &Pull, w, cx| this.pull(PullMode::Default, w, cx)))
+            .on_action(cx.listener(|this, _: &Push, w, cx| this.push(w, cx)))
+            .on_action(cx.listener(|this, _: &PushTags, w, cx| this.push_tags(None, w, cx)))
+            .on_action(cx.listener(|this, _: &SaveStash, w, cx| this.save_stash(w, cx)))
+            .on_action(cx.listener(|this, _: &ShowConflicts, _, cx| this.show_conflicts(cx)))
+            .on_action(cx.listener(|this, _: &PrevConflict, _, cx| this.conflict_step(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextConflict, _, cx| this.conflict_step(1, cx)))
+            .on_action(
+                cx.listener(|this, _: &UseMine, w, cx| this.conflict_pick(Pick::Mine, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &UseTheirs, w, cx| this.conflict_pick(Pick::Theirs, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &UseBoth, w, cx| this.conflict_pick(Pick::Both, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NewBranch, w, cx| {
+                let start = this.selected_start();
+                this.new_branch(start, w, cx)
+            }))
+            .relative()
+            .size_full()
+            .child(
+                h_resizable("repo")
+                    .with_state(&self.resizable)
+                    .child(
+                        resizable_panel()
+                            .size(px(250.0))
+                            .size_range(px(180.0)..px(480.0))
+                            .fixed()
+                            .child(left),
+                    )
+                    .child(resizable_panel().child(center))
+                    .child(
+                        resizable_panel()
+                            .size(px(460.0))
+                            // The commit box needs room: a narrower panel
+                            // would cut its button.
+                            .size_range(px(420.0)..px(2400.0))
+                            .fixed()
+                            .visible(self.panel_open && !self.diff_big)
+                            .when(!self.diff_big, |d| {
+                                d.child(
+                                    div()
+                                        .size_full()
+                                        .border_l_1()
+                                        .border_color(border)
+                                        .child(self.right_panel()),
+                                )
+                            }),
+                    ),
+            )
+            .when(self.diff_big && self.panel_open, |d| {
+                d.child(
+                    div()
+                        .id("big-diff")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(cx.theme().background)
+                        .child(self.right_panel()),
+                )
+            })
+            .children(self.render_popup(cx))
+            .when_some(self.palette.clone(), |d, palette| {
+                let theme = cx.theme();
+                let (popover, border, overlay) = (theme.popover, theme.border, theme.overlay);
+                d.child(
+                    deferred(
+                        div()
+                            .id("palette-backdrop")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .bg(overlay)
+                            .flex()
+                            .justify_center()
+                            .pt(px(72.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                            )
+                            .child(
+                                div()
+                                    .id("palette")
+                                    .w(px(600.0))
+                                    .max_h(px(500.0))
+                                    .h_auto()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(popover)
+                                    .shadow_lg()
+                                    .overflow_hidden()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    // Escape closes the palette only, not the
+                                    // panel behind it.
+                                    .on_action(|_: &gpui_kit::component::dialog::Cancel, _, _| {})
+                                    .child(palette),
+                            ),
+                    )
+                    .with_priority(1),
+                )
+            })
+    }
+}

@@ -1,0 +1,805 @@
+//! The window: a top bar with the project selector and repository tabs, and
+//! the active tab below it.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, ThemeMode, h_flex,
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use rumbo_config::{Project, ThemeChoice};
+use rumbo_i18n::I18n;
+
+use crate::actions::*;
+use crate::repo_view::RepoView;
+use crate::start::{StartEvent, StartView};
+use crate::state::{Strings, i18n, now, settings, t, update_settings};
+use crate::summary::{OpenRepo, SummaryView};
+use crate::theme::base_blue;
+
+/// `t` under another name: `close_tab` has a local `t`.
+fn t_(cx: &App, id: &str) -> String {
+    t(cx, id)
+}
+
+#[derive(Clone)]
+enum Tab {
+    Start,
+    Summary(Entity<SummaryView>),
+    Repo(Entity<RepoView>),
+}
+
+struct Group {
+    /// Index into the saved projects; `None` is the "No project" group.
+    project: Option<usize>,
+    tabs: Vec<Tab>,
+    active: usize,
+}
+
+pub struct Workspace {
+    focus: FocusHandle,
+    theme: ThemeChoice,
+    groups: Vec<Group>,
+    active: usize,
+    start: Entity<StartView>,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub fn apply_theme(theme: ThemeChoice, window: &mut Window, cx: &mut App) {
+    match theme {
+        ThemeChoice::System => Theme::sync_system_appearance(Some(window), cx),
+        ThemeChoice::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+        ThemeChoice::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+    }
+}
+
+impl Workspace {
+    pub fn new(
+        theme: ThemeChoice,
+        open: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let appearance = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.theme == ThemeChoice::System {
+                Theme::sync_system_appearance(Some(window), cx);
+            }
+        });
+        let start = cx.new(StartView::new);
+        let start_events =
+            cx.subscribe_in(&start, window, |this, _, event, window, cx| match event {
+                StartEvent::PickFolder => this.pick_folder(window, cx),
+                StartEvent::OpenPath(p) => this.open_path(p.clone(), window, cx),
+                StartEvent::OpenProject(i) => this.open_project(*i, window, cx),
+            });
+        apply_theme(theme, window, cx);
+        let mut this = Self {
+            focus: cx.focus_handle(),
+            theme,
+            groups: Vec::new(),
+            active: 0,
+            start,
+            _subscriptions: vec![appearance, start_events],
+        };
+        window.focus(&this.focus, cx);
+        if let Some(path) = open {
+            this.open_path(path, window, cx);
+        }
+        this
+    }
+
+    fn set_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
+        self.start.update(cx, |s, cx| {
+            s.notice = notice;
+            cx.notify();
+        });
+    }
+
+    fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(p) = paths.into_iter().next()
+            {
+                this.update_in(cx, |this, window, cx| this.open_path(p, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Opens a repository, or a folder of repositories as a project.
+    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        if let Ok(repo) = rumbo_core::read::open(&path) {
+            let root = rumbo_core::read::root(&repo);
+            self.set_notice(None, cx);
+            self.open_repo(root, window, cx);
+            return;
+        }
+        let repos = rumbo_core::scan::find_repos(&path);
+        if repos.is_empty() {
+            self.show_start(window, cx);
+            self.set_notice(Some(t(cx, "no-repos-found")), cx);
+            return;
+        }
+        self.set_notice(None, cx);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let mut index = 0;
+        update_settings(cx, |s| {
+            index = s.upsert_project(Project {
+                name,
+                root: Some(path.clone()),
+                repos,
+                last_opened: now(),
+            });
+        });
+        // A project read again may have new repositories: reopen its group.
+        if let Some(g) = self.groups.iter().position(|g| g.project == Some(index)) {
+            self.groups.remove(g);
+            self.active = self.active.min(self.groups.len().saturating_sub(1));
+        }
+        self.open_project(index, window, cx);
+    }
+
+    fn find_repo(&self, root: &Path, cx: &App) -> Option<(usize, usize)> {
+        self.groups.iter().enumerate().find_map(|(g, group)| {
+            group
+                .tabs
+                .iter()
+                .position(|tab| match tab {
+                    Tab::Repo(r) => r.read(cx).path == root,
+                    _ => false,
+                })
+                .map(|t| (g, t))
+        })
+    }
+
+    fn new_repo_tab(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        Tab::Repo(cx.new(|cx| RepoView::new(root, window, cx)))
+    }
+
+    fn open_repo(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        update_settings(cx, |s| s.add_recent(root.clone()));
+        if let Some((g, t)) = self.find_repo(&root, cx) {
+            self.close_active_start(cx);
+            let (g, t) = self.find_repo(&root, cx).unwrap_or((g, t));
+            self.activate(g, t, window, cx);
+            return;
+        }
+        if let Some(project) = settings(cx).project_of(&root) {
+            self.open_project(project, window, cx);
+            if let Some((g, t)) = self.find_repo(&root, cx) {
+                self.activate(g, t, window, cx);
+            }
+            return;
+        }
+        let tab = self.new_repo_tab(root, window, cx);
+        // Replace a start tab that is showing, or add to the loose group.
+        let g = match self.groups.get(self.active) {
+            Some(group) if group.project.is_none() => self.active,
+            _ => match self.groups.iter().position(|g| g.project.is_none()) {
+                Some(g) => g,
+                None => {
+                    self.groups.push(Group {
+                        project: None,
+                        tabs: Vec::new(),
+                        active: 0,
+                    });
+                    self.groups.len() - 1
+                }
+            },
+        };
+        self.close_active_start(cx);
+        let group = &mut self.groups[g];
+        group.tabs.push(tab);
+        let t = group.tabs.len() - 1;
+        self.activate(g, t, window, cx);
+    }
+
+    fn open_project(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = settings(cx).projects.get(index).cloned() else {
+            return;
+        };
+        update_settings(cx, |s| {
+            if let Some(p) = s.projects.get_mut(index) {
+                p.last_opened = now();
+            }
+        });
+        self.close_active_start(cx);
+        if let Some(g) = self.groups.iter().position(|g| g.project == Some(index)) {
+            let t = self.groups[g].active;
+            self.activate(g, t, window, cx);
+            return;
+        }
+        let summary = cx.new(|cx| SummaryView::new(index, cx));
+        let sub = cx.subscribe_in(&summary, window, |this, _, event: &OpenRepo, window, cx| {
+            if let Some((g, t)) = this.find_repo(&event.0, cx) {
+                this.activate(g, t, window, cx);
+            }
+        });
+        self._subscriptions.push(sub);
+        let mut tabs = vec![Tab::Summary(summary)];
+        for repo in project.repos {
+            tabs.push(self.new_repo_tab(repo, window, cx));
+        }
+        self.groups.push(Group {
+            project: Some(index),
+            tabs,
+            active: 0,
+        });
+        let g = self.groups.len() - 1;
+        self.activate(g, 0, window, cx);
+    }
+
+    /// Closes the active tab if it is a start tab (it is replaced by what was
+    /// opened from it).
+    fn close_active_start(&mut self, cx: &mut Context<Self>) {
+        if let Some(group) = self.groups.get_mut(self.active)
+            && matches!(group.tabs.get(group.active), Some(Tab::Start))
+        {
+            group.tabs.remove(group.active);
+            group.active = group.active.saturating_sub(1);
+            if group.tabs.is_empty() {
+                self.groups.remove(self.active);
+                self.active = self.active.saturating_sub(1);
+            }
+        }
+        cx.notify();
+    }
+
+    fn activate(&mut self, g: usize, t: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group) = self.groups.get_mut(g) else {
+            return;
+        };
+        if t >= group.tabs.len() {
+            return;
+        }
+        self.active = g;
+        group.active = t;
+        match group.tabs[t].clone() {
+            Tab::Repo(repo) => {
+                repo.update(cx, |r, cx| {
+                    r.ensure_loaded(cx);
+                    r.focus(window, cx);
+                });
+            }
+            Tab::Start => {
+                self.start.update(cx, |s, cx| s.refresh(cx));
+                window.focus(&self.focus, cx);
+            }
+            Tab::Summary(_) => window.focus(&self.focus, cx),
+        }
+        cx.notify();
+    }
+
+    fn show_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.groups.is_empty() {
+            window.focus(&self.focus, cx);
+            return;
+        }
+        let group = &mut self.groups[self.active];
+        if !matches!(group.tabs.get(group.active), Some(Tab::Start)) {
+            group.tabs.push(Tab::Start);
+        }
+        let t = group.tabs.len() - 1;
+        let g = self.active;
+        self.activate(g, t, window, cx);
+    }
+
+    fn group_name(&self, group: &Group, cx: &App) -> String {
+        match group.project {
+            Some(i) => settings(cx)
+                .projects
+                .get(i)
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
+            None => t(cx, "no-project"),
+        }
+    }
+
+    // Actions.
+
+    fn on_open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_folder(window, cx);
+    }
+
+    fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_start(window, cx);
+    }
+
+    fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab(self.active, None, window, cx);
+    }
+
+    /// Closes a tab (the group's active one when `tab` is `None`). Closing a
+    /// project's summary closes the whole project. Asks first if a file
+    /// edited there is not saved.
+    fn close_tab(
+        &mut self,
+        g: usize,
+        tab: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self.groups.get(g) else {
+            return;
+        };
+        let t = tab.unwrap_or(group.active);
+        let closing: Vec<&Tab> = match group.tabs.get(t) {
+            Some(Tab::Summary(_)) => group.tabs.iter().collect(),
+            Some(tab) => vec![tab],
+            None => Vec::new(),
+        };
+        let unsaved = closing.iter().find_map(|tab| match tab {
+            Tab::Repo(view) => view.read(cx).unsaved(cx),
+            _ => None,
+        });
+        let Some(file) = unsaved else {
+            return self.close_tab_now(g, Some(t), window, cx);
+        };
+        let weak = cx.entity().downgrade();
+        crate::ops::confirm(
+            window,
+            crate::state::ta(cx, "unsaved-title", [("file", file.into())]),
+            t_(cx, "unsaved-close-body"),
+            t_(cx, "unsaved-close"),
+            true,
+            cx,
+            move |window, cx| {
+                weak.update(cx, |this, cx| this.close_tab_now(g, Some(t), window, cx))
+                    .ok();
+            },
+        );
+    }
+
+    fn close_tab_now(
+        &mut self,
+        g: usize,
+        tab: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self.groups.get_mut(g) else {
+            return;
+        };
+        let t = tab.unwrap_or(group.active);
+        if matches!(group.tabs.get(t), Some(Tab::Summary(_))) {
+            group.tabs.clear();
+        } else if t < group.tabs.len() {
+            group.tabs.remove(t);
+        }
+        if group.active >= t && group.active > 0 {
+            group.active -= 1;
+        }
+        if group.tabs.is_empty() {
+            self.groups.remove(g);
+            if self.active >= g && self.active > 0 {
+                self.active -= 1;
+            }
+        }
+        if let Some(group) = self.groups.get(self.active) {
+            let (g, t) = (self.active, group.active);
+            self.activate(g, t, window, cx);
+        } else {
+            self.start.update(cx, |s, cx| s.refresh(cx));
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn step_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group) = self.groups.get(self.active) else {
+            return;
+        };
+        let n = group.tabs.len() as isize;
+        let t = (group.active as isize + step).rem_euclid(n) as usize;
+        let g = self.active;
+        self.activate(g, t, window, cx);
+    }
+
+    fn goto_tab(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let g = self.active;
+        let Some(group) = self.groups.get(g) else {
+            return;
+        };
+        // Like browsers, 9 is the last tab.
+        let t = if n == 9 {
+            group.tabs.len().saturating_sub(1)
+        } else {
+            n - 1
+        };
+        self.activate(g, t, window, cx);
+    }
+
+    fn on_reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
+        match self.active_tab() {
+            Some(Tab::Repo(r)) => r.update(cx, |r, cx| r.reload(cx)),
+            Some(Tab::Summary(s)) => s.update(cx, |s, cx| s.reload(cx)),
+            _ => self.start.update(cx, |s, cx| s.refresh(cx)),
+        }
+    }
+
+    fn active_tab(&self) -> Option<Tab> {
+        let group = self.groups.get(self.active)?;
+        group.tabs.get(group.active).cloned()
+    }
+
+    fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme = self.theme.next();
+        apply_theme(self.theme, window, cx);
+        let theme = self.theme;
+        update_settings(cx, |s| s.theme = theme);
+        cx.notify();
+    }
+
+    fn toggle_language(&mut self, cx: &mut Context<Self>) {
+        let lang = i18n(cx).lang().other();
+        cx.set_global(Strings(Rc::new(I18n::new(lang))));
+        update_settings(cx, |s| s.language = Some(lang.code().to_string()));
+        cx.refresh_windows();
+    }
+
+    // Rendering.
+
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (fg, muted_fg, hover, bg, border) = (
+            theme.foreground,
+            theme.muted_foreground,
+            theme.list_hover,
+            theme.background,
+            theme.border,
+        );
+        let dark = theme.is_dark();
+        let Some(group) = self.groups.get(self.active) else {
+            return h_flex().flex_1();
+        };
+        let g = self.active;
+        let tabs = group.tabs.iter().enumerate().map(|(i, tab)| {
+            let active = i == group.active;
+            let (label, icon) = match tab {
+                Tab::Start => (t(cx, "start-tab"), IconName::Plus),
+                Tab::Summary(_) => (t(cx, "project-summary"), IconName::LayoutDashboard),
+                Tab::Repo(r) => (r.read(cx).name(), IconName::Folder),
+            };
+            h_flex()
+                .id(("tab", i))
+                .group("tab")
+                .h(px(30.0))
+                .pl_2p5()
+                .pr_1()
+                .gap_1p5()
+                .rounded_md()
+                .text_sm()
+                .cursor_pointer()
+                .when(active, |d| {
+                    d.bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .text_color(fg)
+                        .font_weight(FontWeight::MEDIUM)
+                })
+                .when(!active, |d| {
+                    d.text_color(muted_fg).hover(move |s| s.bg(hover))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| this.activate(g, i, window, cx)))
+                .child(Icon::new(icon).xsmall().text_color(if active {
+                    base_blue(dark)
+                } else {
+                    muted_fg
+                }))
+                .child(div().max_w(px(160.0)).truncate().child(label))
+                .child(
+                    div()
+                        .id(("close", i))
+                        .flex_none()
+                        .p_0p5()
+                        .rounded_sm()
+                        .when(!active, |d| {
+                            d.invisible().group_hover("tab", |s| s.visible())
+                        })
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(g, Some(i), window, cx);
+                        }))
+                        .child(Icon::new(IconName::Close).xsmall().text_color(muted_fg)),
+                )
+        });
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .overflow_hidden()
+            .children(tabs)
+            .child(
+                Button::new("new-tab")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .tooltip(t(cx, "new-tab"))
+                    .on_click(cx.listener(|this, _, window, cx| this.show_start(window, cx))),
+            )
+    }
+
+    fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let dark = theme.is_dark();
+        let (muted_fg, border, bar) = (theme.muted_foreground, theme.border, theme.sidebar);
+        let weak = cx.entity().downgrade();
+
+        // Project selector.
+        let groups: Vec<(usize, String)> = self
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (i, self.group_name(g, cx)))
+            .collect();
+        let open_projects: Vec<usize> = self.groups.iter().filter_map(|g| g.project).collect();
+        let others: Vec<(usize, String)> = settings(cx)
+            .projects_by_recency()
+            .into_iter()
+            .filter(|i| !open_projects.contains(i))
+            .map(|i| (i, settings(cx).projects[i].name.clone()))
+            .collect();
+        let selector_label = self
+            .groups
+            .get(self.active)
+            .map(|g| self.group_name(g, cx))
+            .unwrap_or_else(|| "Rumbo".to_string());
+        let active = self.active;
+        let open_label = t(cx, "open-folder");
+        let selector = Button::new("project")
+            .ghost()
+            .small()
+            .label(selector_label)
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (i, name) in &groups {
+                    let (i, weak) = (*i, weak.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(i == active)
+                            .on_click(move |_, window, cx| {
+                                weak.update(cx, |this, cx| {
+                                    let t = this.groups.get(i).map_or(0, |g| g.active);
+                                    this.activate(i, t, window, cx);
+                                })
+                                .ok();
+                            }),
+                    );
+                }
+                if !others.is_empty() {
+                    menu = menu.separator();
+                    for (i, name) in &others {
+                        let (i, weak) = (*i, weak.clone());
+                        menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                            move |_, window, cx| {
+                                weak.update(cx, |this, cx| this.open_project(i, window, cx))
+                                    .ok();
+                            },
+                        ));
+                    }
+                }
+                let weak = weak.clone();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new(open_label.clone()).on_click(move |_, window, cx| {
+                            weak.update(cx, |this, cx| this.pick_folder(window, cx))
+                                .ok();
+                        }),
+                    )
+            });
+
+        // Current branch and sync state of the active repository.
+        let repo = match self.active_tab() {
+            Some(Tab::Repo(r)) => Some(r),
+            _ => None,
+        };
+        let branch = repo.as_ref().and_then(|r| {
+            r.read(cx).summary().map(|s| {
+                s.current_branch
+                    .clone()
+                    .unwrap_or_else(|| t(cx, "detached"))
+            })
+        });
+        let (unpushed, unpulled) = repo
+            .as_ref()
+            .and_then(|r| r.read(cx).summary().map(|s| (s.unpushed, s.unpulled)))
+            .unwrap_or((None, None));
+        let busy = repo.as_ref().and_then(|r| r.read(cx).busy_status());
+        let is_busy = busy.is_some();
+        let sync_button =
+            |id: &'static str,
+             label: String,
+             icon: IconName,
+             count: Option<usize>,
+             tip: String,
+             run: fn(&mut RepoView, &mut Window, &mut Context<RepoView>)| {
+                let repo = repo.clone();
+                let label = match count.filter(|c| *c > 0) {
+                    Some(c) => format!("{label} {c}"),
+                    None => label,
+                };
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .icon(icon)
+                    .label(label)
+                    .tooltip(tip)
+                    .disabled(is_busy)
+                    .on_click(move |_, window, cx| {
+                        if let Some(repo) = &repo {
+                            repo.update(cx, |r, cx| run(r, window, cx));
+                        }
+                    })
+            };
+        let fetch = sync_button(
+            "fetch",
+            t(cx, "fetch"),
+            IconName::RefreshCw,
+            None,
+            t(cx, "fetch-tip"),
+            |r, w, cx| r.fetch(w, cx),
+        );
+        let pull = sync_button(
+            "pull",
+            t(cx, "pull"),
+            IconName::ArrowDown,
+            unpulled,
+            t(cx, "pull-tip"),
+            |r, w, cx| r.pull(rumbo_core::sync::PullMode::Default, w, cx),
+        );
+        let push = sync_button(
+            "push",
+            t(cx, "push"),
+            IconName::ArrowUp,
+            unpushed,
+            t(cx, "push-tip"),
+            |r, w, cx| r.push(w, cx),
+        );
+        let theme_icon = match self.theme {
+            ThemeChoice::System => IconName::Palette,
+            ThemeChoice::Light => IconName::Sun,
+            ThemeChoice::Dark => IconName::Moon,
+        };
+        let theme_label = t(
+            cx,
+            match self.theme {
+                ThemeChoice::System => "theme-system",
+                ThemeChoice::Light => "theme-light",
+                ThemeChoice::Dark => "theme-dark",
+            },
+        );
+
+        h_flex()
+            .flex_none()
+            .h(px(46.0))
+            .px_2()
+            .gap_1()
+            .bg(bar)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .pl_1()
+                    .pr_1()
+                    .gap_1p5()
+                    .child(div().size(px(10.0)).rounded_full().bg(base_blue(dark)))
+                    .child(div().text_sm().font_weight(FontWeight::BOLD).child("Rumbo")),
+            )
+            .when(!self.groups.is_empty(), |d| {
+                d.child(div().w(px(1.0)).h(px(18.0)).bg(border))
+                    .child(selector)
+                    .child(div().w(px(1.0)).h(px(18.0)).bg(border))
+            })
+            .child(self.render_tabs(cx))
+            .when_some(branch, |d, branch| {
+                d.child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1p5()
+                        .px_2()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(Icon::new(IconName::Network).xsmall())
+                        .child(div().max_w(px(180.0)).truncate().child(branch)),
+                )
+                .when_some(busy, |d, (label, progress)| {
+                    d.child(
+                        h_flex()
+                            .flex_none()
+                            .max_w(px(260.0))
+                            .gap_1p5()
+                            .px_2()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(Spinner::new().xsmall().color(base_blue(dark)))
+                            .child(div().flex_none().child(label))
+                            .child(div().min_w_0().truncate().child(progress)),
+                    )
+                })
+                .child(fetch)
+                .child(pull)
+                .child(push)
+                .child(div().w(px(1.0)).h(px(18.0)).bg(border))
+            })
+            .child(
+                Button::new("theme")
+                    .ghost()
+                    .small()
+                    .icon(theme_icon)
+                    .tooltip(theme_label)
+                    .on_click(cx.listener(|this, _, window, cx| this.cycle_theme(window, cx))),
+            )
+            .child(
+                Button::new("lang")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Globe)
+                    .label(t(cx, "switch-language"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_language(cx))),
+            )
+            .child(
+                Button::new("open")
+                    .ghost()
+                    .small()
+                    .icon(IconName::FolderOpen)
+                    .tooltip(t(cx, "open-folder"))
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
+            )
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (bg, fg) = (theme.background, theme.foreground);
+        let body: AnyElement = match self.active_tab() {
+            None | Some(Tab::Start) => self.start.clone().into_any_element(),
+            Some(Tab::Summary(s)) => s.into_any_element(),
+            Some(Tab::Repo(r)) => r.into_any_element(),
+        };
+        v_flex()
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_open_folder))
+            .on_action(cx.listener(Self::on_new_tab))
+            .on_action(cx.listener(Self::on_close_tab))
+            .on_action(cx.listener(Self::on_reload))
+            .on_action(cx.listener(|_, _: &ShowShortcuts, w, cx| crate::shortcuts::open(w, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step_tab(1, w, cx)))
+            .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.step_tab(-1, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab1, w, cx| this.goto_tab(1, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab2, w, cx| this.goto_tab(2, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab3, w, cx| this.goto_tab(3, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab4, w, cx| this.goto_tab(4, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab5, w, cx| this.goto_tab(5, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab6, w, cx| this.goto_tab(6, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab7, w, cx| this.goto_tab(7, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab8, w, cx| this.goto_tab(8, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab9, w, cx| this.goto_tab(9, w, cx)))
+            .size_full()
+            .bg(bg)
+            .text_color(fg)
+            .child(self.render_top_bar(cx))
+            .child(div().flex_1().min_h_0().child(body))
+    }
+}

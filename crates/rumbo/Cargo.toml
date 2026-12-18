@@ -1,0 +1,19 @@
+[package]
+name = "rumbo"
+description = "A lightweight desktop client for Git that makes branches and changes easy to see."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rumbo"
+path = "src/main.rs"
+
+[dependencies]
+rumbo-core.workspace = true
+rumbo-graph.workspace = true
+rumbo-i18n.workspace = true
+rumbo-config.workspace = true
+rumbo-diff.workspace = true
+gpui-kit.workspace = true
