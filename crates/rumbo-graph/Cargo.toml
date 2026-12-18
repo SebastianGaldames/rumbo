@@ -1,0 +1,10 @@
+[package]
+name = "rumbo-graph"
+description = "Lane and color layout for Rumbo's branch graph."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rumbo-core.workspace = true
