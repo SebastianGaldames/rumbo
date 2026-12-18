@@ -27,8 +27,15 @@ icon_assets!(
 /// The default component icons plus [`ExtraIcons`].
 pub struct AppAssets;
 
+/// The app icon (`assets/icon`), shown in the top bar.
+pub const APP_ICON: &str = "app/rumbo.png";
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/rumbo.png");
+
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == APP_ICON {
+            return Ok(Some(Cow::Borrowed(APP_ICON_PNG)));
+        }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
         }

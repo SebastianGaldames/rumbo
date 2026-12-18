@@ -64,13 +64,14 @@ fn main() {
             cx.set_global(Prefs(settings));
 
             let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
+            // The top bar draws the title bar itself (window buttons included on
+            // Windows), so the window keeps the app's colors edge to edge. On
+            // macOS the system buttons stay; on Linux the window manager's
+            // title bar stays unless it grants client-side decorations.
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Rumbo".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
+                window_min_size: Some(size(px(720.0), px(480.0))),
+                ..component::TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| Workspace::new(theme, open, window, cx))

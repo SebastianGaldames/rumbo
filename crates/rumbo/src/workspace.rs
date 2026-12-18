@@ -8,8 +8,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, ThemeMode, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, ThemeMode, TitleBar,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -688,21 +688,19 @@ impl Workspace {
             },
         );
 
-        h_flex()
-            .flex_none()
-            .h(px(46.0))
-            .px_2()
+        let row = h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pr_2()
             .gap_1()
-            .bg(bar)
-            .border_b_1()
-            .border_color(border)
             .child(
                 h_flex()
                     .flex_none()
                     .pl_1()
                     .pr_1()
                     .gap_1p5()
-                    .child(div().size(px(10.0)).rounded_full().bg(base_blue(dark)))
+                    .child(img(crate::icons::APP_ICON).size(px(18.0)).flex_none())
                     .child(div().text_sm().font_weight(FontWeight::BOLD).child("Rumbo")),
             )
             .when(!self.groups.is_empty(), |d| {
@@ -764,7 +762,16 @@ impl Workspace {
                     .icon(IconName::FolderOpen)
                     .tooltip(t(cx, "open-folder"))
                     .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
-            )
+            );
+
+        // The window's own title bar: drag to move, double click to maximize,
+        // and the minimize, maximize and close buttons in the app's colors.
+        TitleBar::new()
+            .h(px(46.0))
+            .pl_2()
+            .bg(bar)
+            .border_color(border)
+            .child(row)
     }
 }
 

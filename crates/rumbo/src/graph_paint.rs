@@ -12,6 +12,8 @@ const NODE: f32 = 9.0;
 const LINE: f32 = 2.0;
 /// Opacity of lines and nodes of merged branches.
 const DIM: f32 = 0.38;
+/// Starting opacity of the fading line from a node to its message.
+const TRAIL: f32 = 0.6;
 
 /// Width of the graph column for `lanes` lanes.
 pub fn graph_width(lanes: usize) -> f32 {
@@ -113,6 +115,23 @@ pub fn commit_cell(
                         gpui_kit::size(node.x - bounds.origin.x, h),
                     ),
                     c,
+                ));
+            }
+            // A line from the node towards the message, in the branch's color,
+            // fading out: tells which branch the row's message belongs to.
+            let end = bounds.origin.x + bounds.size.width;
+            if end > node.x {
+                let h = px(1.5);
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(node.x, node.y - h / 2.0),
+                        gpui_kit::size(end - node.x, h),
+                    ),
+                    linear_gradient(
+                        90.0,
+                        linear_color_stop(node_color.opacity(node_color.a * TRAIL), 0.0),
+                        linear_color_stop(node_color.opacity(0.0), 1.0),
+                    ),
                 ));
             }
             for &(l, c) in &through {
