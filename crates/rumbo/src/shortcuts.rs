@@ -19,6 +19,8 @@ fn groups() -> Vec<(&'static str, Vec<Row>)> {
             "shortcuts-general",
             vec![
                 (vec![m!("o")], "sc-open"),
+                (vec![m!("shift-o")], "sc-clone"),
+                (vec![m!("shift-n")], "sc-create"),
                 (vec![m!("t")], "sc-new-tab"),
                 (vec![m!("w")], "sc-close-tab"),
                 (vec!["ctrl-tab", "ctrl-shift-tab"], "sc-next-tab"),

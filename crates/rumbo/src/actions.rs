@@ -7,6 +7,9 @@ actions!(
     rumbo,
     [
         OpenFolder,
+        CloneRepo,
+        ShowAbout,
+        CreateRepo,
         NewTab,
         CloseTab,
         NextTab,
@@ -81,6 +84,8 @@ pub fn bind_keys(cx: &mut App) {
     let repo = Some("RepoView");
     cx.bind_keys([
         KeyBinding::new(m!("o"), OpenFolder, None),
+        KeyBinding::new(m!("shift-o"), CloneRepo, None),
+        KeyBinding::new(m!("shift-n"), CreateRepo, None),
         KeyBinding::new(m!("t"), NewTab, None),
         KeyBinding::new(m!("w"), CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),

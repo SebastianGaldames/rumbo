@@ -188,6 +188,27 @@ impl Render for RawText {
     }
 }
 
+/// What went wrong, in plain words, for showing inside a form. Unknown
+/// failures show git's own last lines.
+pub fn explain_error(error: &Error, cx: &App) -> String {
+    if let Error::Spawn(e) = error {
+        return crate::state::ta(cx, "git-not-run", [("error", e.clone().into())]);
+    }
+    match problem::of(error) {
+        Problem::Unknown => {
+            let text = strip_ansi(&error.to_string());
+            let lines: Vec<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            let start = lines.len().saturating_sub(3);
+            lines[start..].join("\n")
+        }
+        problem => t(cx, problem_text(&problem)),
+    }
+}
+
 /// Explains a failed git operation: what went wrong in plain words, the
 /// files involved, and git's own text on request.
 pub fn show_error(window: &mut Window, title: String, error: &Error, cx: &mut App) {

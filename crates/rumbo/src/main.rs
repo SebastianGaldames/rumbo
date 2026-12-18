@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod actions;
 mod changes;
 mod compare;
@@ -15,6 +16,7 @@ mod palette;
 mod pr_form;
 mod pr_panel;
 mod pr_text;
+mod repo_new;
 mod repo_view;
 mod shortcuts;
 mod start;

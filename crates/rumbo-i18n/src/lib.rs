@@ -216,7 +216,7 @@ mod tests {
                 for name in [
                     "path", "name", "file", "from", "summary", "keys", "commit", "current",
                     "target", "remote", "branch", "a", "b", "move", "pick", "author", "tool",
-                    "url", "host", "forge", "command",
+                    "url", "host", "forge", "command", "version",
                 ] {
                     args.set(name, "x");
                 }

@@ -666,3 +666,37 @@ sc-expand-diff = Enlarge or shrink the diff
 sc-save = Save the file you're editing
 action-expand-diff = Enlarge the diff
 action-save = Save file
+
+# Cloning and creating repositories
+clone-title = Clone a repository
+clone-ok = Clone
+clone-busy = Cloning…
+clone-url = Repository address
+clone-url-placeholder = https://github.com/user/project.git or git@…
+clone-url-empty = Type the address of the repository to clone.
+clone-starting = Connecting…
+clone-not-found = No repository was found at that address, or you do not have access to it. Check that it is spelled right.
+create-title = Create a repository
+create-ok = Create
+create-busy = Creating…
+repo-parent = Where
+repo-parent-change = Change…
+repo-name = Folder name
+repo-name-placeholder = my-project
+repo-will-be = It will be in { $path }
+repo-name-invalid = "{ $name }" cannot be a folder name. Avoid / \ : * ? " < > | and spaces or dots at the end.
+repo-parent-missing = The chosen folder no longer exists. Pick another with "Change…".
+repo-folder-not-empty = There is already a folder "{ $name }" with files in it. Choose another name or an empty folder.
+repo-already-repo = "{ $name }" is already a repository. Open it with "Open…".
+action-clone = Clone a repository
+action-create-repo = Create a repository
+sc-clone = Clone a repository
+sc-create = Create a repository
+
+# About
+about-title = About Rumbo
+about-version = Version { $version }
+about-license = Open source, MIT license. No accounts, no AI, no telemetry.
+about-code = View the code
+about-notices = Third-party licenses
+action-about = About Rumbo

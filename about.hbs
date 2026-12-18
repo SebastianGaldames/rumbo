@@ -1,0 +1,26 @@
+Rumbo: third-party notices
+==========================
+
+Rumbo is distributed under the MIT license. It is built with the open-source
+software listed below, each under its own license. The full text of every
+license follows, with the packages that use it.
+
+Packages under the MPL-2.0 are used unmodified; their source code is
+available at https://crates.io under the package's name and version.
+
+{{#each overview}}
+- {{{name}}}: used {{count}} times
+{{/each}}
+
+{{#each licenses}}
+--------------------------------------------------------------------------------
+{{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+  - {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

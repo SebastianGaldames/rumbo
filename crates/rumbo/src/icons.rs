@@ -20,7 +20,9 @@ icon_assets!(
         GitCompare,
         GitPullRequest,
         FileDiff,
-        FileCode
+        FileCode,
+        Download,
+        FolderPlus
     ]
 );
 
@@ -64,3 +66,5 @@ pub const COMPARE: IconName = IconName::GitCompare;
 pub const PULL_REQUEST: IconName = IconName::GitPullRequest;
 pub const CHANGES_ONLY: IconName = IconName::FileDiff;
 pub const WHOLE_FILE: IconName = IconName::FileCode;
+pub const CLONE: IconName = IconName::Download;
+pub const NEW_REPO: IconName = IconName::FolderPlus;

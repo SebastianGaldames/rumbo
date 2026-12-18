@@ -13,6 +13,7 @@
 //! - [`patch`]: diffs of uncommitted files split into blocks to stage.
 //! - [`edit`]: editing an uncommitted file in place (line endings kept).
 //! - [`problem`]: recognizes git failures to explain them in plain words.
+//! - [`setup`]: clone a repository or create a new one.
 //! - [`scan`]: finds repositories inside a folder (projects).
 //! - [`watch`]: notices outside changes so the view refreshes on its own.
 //! - [`forge`]: pull requests through `gh` and `glab` (list, view, create,
@@ -29,6 +30,7 @@ pub mod patch;
 pub mod problem;
 pub mod read;
 pub mod scan;
+pub mod setup;
 pub mod stash;
 pub mod sync;
 pub mod watch;

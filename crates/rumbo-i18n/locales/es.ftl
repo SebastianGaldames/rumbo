@@ -675,3 +675,37 @@ sc-expand-diff = Agrandar o achicar las diferencias
 sc-save = Guardar el archivo que editas
 action-expand-diff = Agrandar diferencias
 action-save = Guardar archivo
+
+# Clonar y crear repositorios
+clone-title = Clonar un repositorio
+clone-ok = Clonar
+clone-busy = Clonando…
+clone-url = Dirección del repositorio
+clone-url-placeholder = https://github.com/usuario/proyecto.git o git@…
+clone-url-empty = Escribe la dirección del repositorio que quieres clonar.
+clone-starting = Conectando…
+clone-not-found = No se encontró el repositorio en esa dirección, o no tienes acceso. Revisa que esté bien escrita.
+create-title = Crear un repositorio
+create-ok = Crear
+create-busy = Creando…
+repo-parent = Dónde
+repo-parent-change = Cambiar…
+repo-name = Nombre de la carpeta
+repo-name-placeholder = mi-proyecto
+repo-will-be = Quedará en { $path }
+repo-name-invalid = «{ $name }» no sirve como nombre de carpeta. Evita / \ : * ? " < > | y los espacios o puntos al final.
+repo-parent-missing = La carpeta elegida ya no existe. Elige otra con «Cambiar…».
+repo-folder-not-empty = Ya hay una carpeta «{ $name }» con archivos. Elige otro nombre o una carpeta vacía.
+repo-already-repo = «{ $name }» ya es un repositorio. Ábrelo con «Abrir…».
+action-clone = Clonar un repositorio
+action-create-repo = Crear un repositorio
+sc-clone = Clonar un repositorio
+sc-create = Crear un repositorio
+
+# Acerca de
+about-title = Acerca de Rumbo
+about-version = Versión { $version }
+about-license = Código abierto, licencia MIT. Sin cuentas, sin IA, sin telemetría.
+about-code = Ver el código
+about-notices = Licencias de terceros
+action-about = Acerca de Rumbo

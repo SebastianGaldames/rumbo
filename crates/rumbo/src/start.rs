@@ -4,9 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -17,6 +15,8 @@ use crate::theme::{base_blue, pending};
 
 pub enum StartEvent {
     PickFolder,
+    Clone,
+    Create,
     OpenPath(PathBuf),
     OpenProject(usize),
 }
@@ -247,7 +247,9 @@ impl Render for StartView {
                                         h_flex()
                                             .gap_2()
                                             .child(
-                                                div().size_3().rounded_full().bg(base_blue(dark)),
+                                                img(crate::icons::APP_ICON)
+                                                    .size(px(28.0))
+                                                    .flex_none(),
                                             )
                                             .child(
                                                 div()
@@ -278,17 +280,21 @@ impl Render for StartView {
                                 Button::new("start-clone")
                                     .small()
                                     .outline()
+                                    .icon(crate::icons::CLONE)
                                     .label(t(cx, "start-clone"))
-                                    .tooltip(t(cx, "later-milestone"))
-                                    .disabled(true),
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(StartEvent::Clone)),
+                                    ),
                             )
                             .child(
                                 Button::new("start-create")
                                     .small()
                                     .outline()
+                                    .icon(crate::icons::NEW_REPO)
                                     .label(t(cx, "start-create"))
-                                    .tooltip(t(cx, "later-milestone"))
-                                    .disabled(true),
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(StartEvent::Create)),
+                                    ),
                             ),
                     )
                     .when_some(self.notice.clone(), |d, notice| {

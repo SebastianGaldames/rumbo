@@ -18,6 +18,7 @@ use rumbo_config::{Project, ThemeChoice};
 use rumbo_i18n::I18n;
 
 use crate::actions::*;
+use crate::repo_new::Kind;
 use crate::repo_view::RepoView;
 use crate::start::{StartEvent, StartView};
 use crate::state::{Strings, i18n, now, settings, t, update_settings};
@@ -76,6 +77,8 @@ impl Workspace {
         let start_events =
             cx.subscribe_in(&start, window, |this, _, event, window, cx| match event {
                 StartEvent::PickFolder => this.pick_folder(window, cx),
+                StartEvent::Clone => this.new_repo(Kind::Clone, window, cx),
+                StartEvent::Create => this.new_repo(Kind::Create, window, cx),
                 StartEvent::OpenPath(p) => this.open_path(p.clone(), window, cx),
                 StartEvent::OpenProject(i) => this.open_project(*i, window, cx),
             });
@@ -314,6 +317,15 @@ impl Workspace {
     }
 
     // Actions.
+
+    /// Clones or creates a repository, then opens it in a tab.
+    fn new_repo(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        crate::repo_new::open(kind, window, cx, move |path, window, cx| {
+            weak.update(cx, |this, cx| this.open_path(path, window, cx))
+                .ok();
+        });
+    }
 
     fn on_open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_folder(window, cx);
@@ -696,8 +708,13 @@ impl Workspace {
             .gap_1()
             .child(
                 h_flex()
+                    .id("about")
                     .flex_none()
                     .pl_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(|_, window, cx| crate::about::open(window, cx))
                     .pr_1()
                     .gap_1p5()
                     .child(img(crate::icons::APP_ICON).size(px(18.0)).flex_none())
@@ -788,10 +805,15 @@ impl Render for Workspace {
             .key_context("Workspace")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_open_folder))
+            .on_action(cx.listener(|this, _: &CloneRepo, w, cx| this.new_repo(Kind::Clone, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &CreateRepo, w, cx| this.new_repo(Kind::Create, w, cx)),
+            )
             .on_action(cx.listener(Self::on_new_tab))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_reload))
             .on_action(cx.listener(|_, _: &ShowShortcuts, w, cx| crate::shortcuts::open(w, cx)))
+            .on_action(cx.listener(|_, _: &ShowAbout, w, cx| crate::about::open(w, cx)))
             .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.step_tab(-1, w, cx)))
             .on_action(cx.listener(|this, _: &Tab1, w, cx| this.goto_tab(1, w, cx)))
