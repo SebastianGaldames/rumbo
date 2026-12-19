@@ -327,6 +327,15 @@ impl Workspace {
         });
     }
 
+    /// The clone form on its GitHub accounts (`add`: on "add an account").
+    fn github_accounts(&mut self, add: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        crate::repo_new::open_accounts(add, window, cx, move |path, window, cx| {
+            weak.update(cx, |this, cx| this.open_path(path, window, cx))
+                .ok();
+        });
+    }
+
     fn on_open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_folder(window, cx);
     }
@@ -809,6 +818,12 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &CreateRepo, w, cx| this.new_repo(Kind::Create, w, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &AddGithubAccount, w, cx| this.github_accounts(true, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ManageGithubAccounts, w, cx| {
+                this.github_accounts(false, w, cx)
+            }))
             .on_action(cx.listener(Self::on_new_tab))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_reload))

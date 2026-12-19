@@ -129,10 +129,23 @@ pub(crate) fn parse_status_json(text: &str) -> Option<Vec<HostLogin>> {
                     .find(|a| a.get("active").and_then(Value::as_bool) == Some(true))
                     .or(accounts.first());
                 let ok = active.is_some_and(|a| str_of(a, "state") == "success");
+                let login = active.map(|a| str_of(a, "login")).filter(|l| !l.is_empty());
+                let mut others: Vec<String> = Vec::new();
+                for a in &accounts {
+                    let l = str_of(a, "login");
+                    if str_of(a, "state") == "success"
+                        && !l.is_empty()
+                        && Some(&l) != login.as_ref()
+                        && !others.contains(&l)
+                    {
+                        others.push(l);
+                    }
+                }
                 HostLogin {
                     host: host.to_lowercase(),
-                    login: active.map(|a| str_of(a, "login")).filter(|l| !l.is_empty()),
+                    login,
                     ok,
+                    others,
                 }
             })
             .collect(),
@@ -151,6 +164,7 @@ pub(crate) fn parse_status_text(text: &str) -> Vec<HostLogin> {
                 host: line.trim().trim_end_matches(':').to_lowercase(),
                 login: None,
                 ok: false,
+                others: Vec::new(),
             });
             continue;
         }
@@ -163,9 +177,15 @@ pub(crate) fn parse_status_text(text: &str) -> Vec<HostLogin> {
                 .split_once(" account ")
                 .or_else(|| rest.split_once(" as "))
                 .map(|(_, l)| l.split_whitespace().next().unwrap_or_default().to_string());
+            let login = login.filter(|l| !l.is_empty());
             if current.login.is_none() {
-                current.login = login.filter(|l| !l.is_empty());
+                current.login = login;
                 current.ok = true;
+            } else if let Some(l) = login
+                && Some(&l) != current.login.as_ref()
+                && !current.others.contains(&l)
+            {
+                current.others.push(l);
             }
         }
     }

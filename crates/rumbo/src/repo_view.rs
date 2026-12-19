@@ -460,12 +460,16 @@ impl RepoView {
     /// Looks for the authors' pictures on GitHub, once per tab, in the
     /// background. Nothing happens when the person is not connected.
     fn load_avatars(&mut self, repo: String, snap: Arc<RepoSnapshot>, cx: &mut Context<Self>) {
+        let connection = crate::github_picker::github_connection(cx);
         let task = cx.background_executor().spawn(async move {
             let mut found = HashMap::new();
-            let Some(account) = rumbo_core::account::connection().account else {
+            let connection = connection.await;
+            if connection.accounts.is_empty() {
                 return found;
-            };
-            let urls = rumbo_core::avatars::repo_avatars(&account, &repo);
+            }
+            // The account named like the repository's owner first, then
+            // whichever can read it.
+            let urls = rumbo_core::avatars::repo_avatars_any(&connection, &repo);
             let mut seen = HashSet::new();
             // The latest commits are the ones on screen first.
             for commit in snap.commits.iter().take(5_000) {

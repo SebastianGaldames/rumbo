@@ -54,6 +54,15 @@ pub struct Settings {
     /// Language code such as `en` or `es`; `None` follows the system.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// GitHub logins connected with a token kept by Rumbo. Only the names:
+    /// the tokens live in the system's credential store, which cannot list
+    /// its entries on every system.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub github_accounts: Vec<String>,
+    /// The GitHub account last used to browse repositories (`gh:LOGIN` or
+    /// `token:LOGIN`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_last: Option<String>,
     /// Most recent first.
     pub recent_repos: Vec<PathBuf>,
     pub projects: Vec<Project>,
@@ -180,6 +189,32 @@ impl Settings {
     }
 }
 
+impl Settings {
+    /// Adds a GitHub login connected with a token (once, ignoring case).
+    pub fn add_github_account(&mut self, login: &str) {
+        if !self
+            .github_accounts
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(login))
+        {
+            self.github_accounts.push(login.to_string());
+        }
+    }
+
+    /// Drops a GitHub login, and forgets it as the last one used.
+    pub fn remove_github_account(&mut self, login: &str) {
+        self.github_accounts
+            .retain(|l| !l.eq_ignore_ascii_case(login));
+        if self
+            .github_last
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(&format!("token:{login}")))
+        {
+            self.github_last = None;
+        }
+    }
+}
+
 /// Key under which per-repository data is stored.
 fn repo_key(repo: &Path) -> String {
     repo.to_string_lossy().into_owned()
@@ -217,6 +252,23 @@ mod tests {
         assert_eq!(s.theme, ThemeChoice::Light);
         assert!(s.recent_repos.is_empty());
         assert!(Settings::from_toml("theme = \"purple\"").is_err());
+    }
+
+    #[test]
+    fn github_accounts() {
+        let mut s = Settings::default();
+        assert!(!s.to_toml().contains("github"));
+        s.add_github_account("octo");
+        s.add_github_account("Octo");
+        s.add_github_account("octo-work");
+        s.github_last = Some("token:octo-work".into());
+        assert_eq!(s.github_accounts, ["octo", "octo-work"]);
+        let text = s.to_toml();
+        assert!(text.contains("github_accounts"));
+        assert_eq!(Settings::from_toml(&text).unwrap(), s);
+        s.remove_github_account("OCTO-WORK");
+        assert_eq!(s.github_accounts, ["octo"]);
+        assert_eq!(s.github_last, None);
     }
 
     #[test]

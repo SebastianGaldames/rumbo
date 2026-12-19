@@ -1,5 +1,6 @@
-//! "From GitHub" in the clone form: connecting (through `gh`, the browser
-//! or a token) and picking one of the person's repositories or of their
+//! "From GitHub" in the clone form: the connected GitHub accounts (adding
+//! one through `gh`, the browser or a token, and removing Rumbo's own), and
+//! picking one of the chosen account's repositories or of its
 //! organizations.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,9 +18,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use rumbo_core::account::{self, Account, AccountError, Owner, RepoInfo, Via};
+use rumbo_core::account::{self, Account, AccountError, Connection, Owner, RepoInfo, Via};
 
-use crate::state::{i18n, t, ta};
+use crate::state::{i18n, settings, t, ta, update_settings};
 use crate::theme::base_blue;
 
 /// A repository was chosen: its clone address and its name.
@@ -32,9 +33,8 @@ impl EventEmitter<Picked> for GithubPicker {}
 
 enum Phase {
     Checking,
-    Disconnected {
-        gh_installed: bool,
-    },
+    /// Adding an account: the only screen when none is connected.
+    Add,
     /// Waiting for the person to allow access in the browser.
     Waiting {
         code: Arc<Mutex<Option<String>>>,
@@ -50,12 +50,27 @@ enum Phase {
     },
 }
 
+/// Which account to show once the connection is known.
+enum Select {
+    /// The last one used, else the first.
+    Last,
+    Id(String),
+    /// One that was not among these ids (just added through `gh`).
+    NewSince(Vec<String>),
+}
+
 pub struct GithubPicker {
     phase: Phase,
+    /// Who is connected, once known.
+    connection: Option<Connection>,
+    /// Open on "add an account" even when one is connected.
+    add_first: bool,
     token: Entity<InputState>,
     filter: Entity<InputState>,
     selected: Option<String>,
     error: Option<String>,
+    /// A plain explanation, not an error (how to remove a `gh` login).
+    note: Option<String>,
     busy: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -70,8 +85,41 @@ fn explain(error: &AccountError, cx: &App) -> String {
     }
 }
 
+/// Who is connected to GitHub, found in the background. Moves the single
+/// token kept by older versions to the new layout (once) and adds its login
+/// to the settings.
+pub fn github_connection(cx: &mut App) -> Task<Connection> {
+    let logins = settings(cx).github_accounts.clone();
+    let task = cx.background_executor().spawn(async move {
+        let moved = account::migrate_old_token();
+        let mut logins = logins;
+        if let Some(login) = &moved
+            && !logins.iter().any(|l| l.eq_ignore_ascii_case(login))
+        {
+            logins.push(login.clone());
+        }
+        (account::connection(&logins), moved)
+    });
+    cx.spawn(async move |cx| {
+        let (connection, moved) = task.await;
+        if let Some(login) = moved {
+            cx.update(|cx| update_settings(cx, |s| s.add_github_account(&login)));
+        }
+        connection
+    })
+}
+
+/// How an account reaches GitHub, in words.
+fn via_label(account: &Account, cx: &App) -> String {
+    match account.via {
+        Via::Gh => t(cx, "gh-via-gh"),
+        Via::Token(_) => t(cx, "gh-via-token"),
+    }
+}
+
 impl GithubPicker {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `add_first` opens on "add an account" even when one is connected.
+    pub fn new(add_first: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let token = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
@@ -96,42 +144,71 @@ impl GithubPicker {
         ];
         let mut this = Self {
             phase: Phase::Checking,
+            connection: None,
+            add_first,
             token,
             filter,
             selected: None,
             error: None,
+            note: None,
             busy: false,
             _subscriptions: subscriptions,
         };
-        this.check(cx);
+        this.check(Select::Last, cx);
         this
     }
 
-    /// Looks for a `gh` login or a stored token.
-    fn check(&mut self, cx: &mut Context<Self>) {
+    fn account_ids(&self) -> Vec<String> {
+        self.connection
+            .as_ref()
+            .map(|c| c.accounts.iter().map(Account::id).collect())
+            .unwrap_or_default()
+    }
+
+    /// Looks for `gh` logins and stored tokens, then shows `select`.
+    fn check(&mut self, select: Select, cx: &mut Context<Self>) {
         self.phase = Phase::Checking;
-        let task = cx
-            .background_executor()
-            .spawn(async move { account::connection() });
+        let task = github_connection(cx);
         cx.spawn(async move |this, cx| {
             let c = task.await;
-            this.update(cx, |this, cx| match c.account {
-                Some(a) => this.connected(a, cx),
-                None => {
-                    this.phase = Phase::Disconnected {
-                        gh_installed: c.gh_installed,
-                    };
-                    cx.notify();
-                }
-            })
-            .ok();
+            this.update(cx, |this, cx| this.checked(c, select, cx)).ok();
         })
         .detach();
         cx.notify();
     }
 
-    fn connected(&mut self, account: Account, cx: &mut Context<Self>) {
+    fn checked(&mut self, c: Connection, select: Select, cx: &mut Context<Self>) {
+        let last = settings(cx).github_last.clone();
+        let chosen = match &select {
+            Select::Id(id) => c.find(id).cloned(),
+            Select::NewSince(old) => c.accounts.iter().find(|a| !old.contains(&a.id())).cloned(),
+            Select::Last => None,
+        }
+        .or_else(|| c.preferred(last.as_deref()).cloned());
+        self.connection = Some(c);
+        let add = std::mem::take(&mut self.add_first);
+        match chosen {
+            Some(a) if !add => self.use_account(a, cx),
+            _ => {
+                self.phase = Phase::Add;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Switches to another account, from the menu.
+    fn switch_to(&mut self, account: Account, cx: &mut Context<Self>) {
         self.error = None;
+        self.note = None;
+        self.use_account(account, cx);
+    }
+
+    /// Shows `account`'s repositories and remembers it as the last used.
+    fn use_account(&mut self, account: Account, cx: &mut Context<Self>) {
+        let id = account.id();
+        if settings(cx).github_last.as_deref() != Some(id.as_str()) {
+            update_settings(cx, |s| s.github_last = Some(id));
+        }
         self.phase = Phase::Connected {
             account: account.clone(),
             orgs: Vec::new(),
@@ -145,7 +222,13 @@ impl GithubPicker {
         cx.spawn(async move |this, cx| {
             let orgs = task.await.unwrap_or_default();
             this.update(cx, |this, cx| {
-                if let Phase::Connected { orgs: o, .. } = &mut this.phase {
+                if let Phase::Connected {
+                    orgs: o,
+                    account: current,
+                    ..
+                } = &mut this.phase
+                    && *current == account
+                {
                     *o = orgs;
                     cx.notify();
                 }
@@ -173,22 +256,25 @@ impl GithubPicker {
         let task = cx
             .background_executor()
             .spawn(async move { account::repos(&a, &owner) });
+        let asked = account.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
+                // Another account was chosen meanwhile.
+                if !matches!(&this.phase, Phase::Connected { account, .. } if *account == asked) {
+                    return;
+                }
                 let unauthorized = matches!(result, Err(AccountError::Unauthorized));
                 let text = result.map_err(|e| explain(&e, cx));
                 if let Phase::Connected { repos, .. } = &mut this.phase {
                     *repos = Some(text);
                 }
-                // A revoked token: forget it and offer to connect again.
-                if unauthorized
-                    && let Phase::Connected { account, .. } = &this.phase
-                    && matches!(account.via, Via::Token(_))
-                {
-                    let _ = account::forget_token();
+                // A revoked token: forget it and offer the other accounts.
+                if unauthorized && asked.is_token() {
+                    let _ = account::forget_token(&asked.login);
+                    update_settings(cx, |s| s.remove_github_account(&asked.login));
+                    this.check(Select::Last, cx);
                     this.error = Some(t(cx, "gh-error-unauthorized"));
-                    this.check(cx);
                 }
                 cx.notify();
             })
@@ -207,6 +293,7 @@ impl GithubPicker {
         cx: &mut Context<Self>,
     ) {
         self.error = None;
+        self.note = None;
         self.phase = Phase::Waiting { code, url, cancel };
         cx.spawn(async move |this, cx| {
             loop {
@@ -228,7 +315,9 @@ impl GithubPicker {
         cx.notify();
     }
 
+    /// Signs `gh` in (adding a login to it), then shows the new account.
     fn login_with_gh(&mut self, cx: &mut Context<Self>) {
+        let before = self.account_ids();
         let code = Arc::new(Mutex::new(None));
         let cancel = Arc::new(AtomicBool::new(false));
         self.wait_in_browser(
@@ -248,16 +337,26 @@ impl GithubPicker {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
-                Ok(()) => this.check(cx),
-                Err(e) if e == "cancelled" => this.check(cx),
+                Ok(()) => this.check(Select::NewSince(before), cx),
+                Err(e) if e == "cancelled" => this.check(Select::Last, cx),
                 Err(e) => {
+                    this.check(Select::Last, cx);
                     this.error = Some(e.lines().last().unwrap_or_default().to_string());
-                    this.check(cx);
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// A token was kept: list its login and show it.
+    fn token_added(&mut self, account: Account, cx: &mut Context<Self>) {
+        let id = account.id();
+        update_settings(cx, |s| {
+            s.add_github_account(&account.login);
+            s.github_last = Some(id.clone());
+        });
+        self.check(Select::Id(id), cx);
     }
 
     fn login_in_browser(&mut self, cx: &mut Context<Self>) {
@@ -289,10 +388,10 @@ impl GithubPicker {
                 cx.spawn(async move |this, cx| {
                     let result = task.await;
                     this.update(cx, |this, cx| match result {
-                        Ok(a) => this.connected(a, cx),
+                        Ok(a) => this.token_added(a, cx),
                         Err(e) => {
+                            this.check(Select::Last, cx);
                             this.error = Some(explain(&e, cx));
-                            this.check(cx);
                         }
                     })
                     .ok();
@@ -322,7 +421,7 @@ impl GithubPicker {
                 match result {
                     Ok(a) => {
                         this.token.update(cx, |s, cx| s.set_value("", window, cx));
-                        this.connected(a, cx);
+                        this.token_added(a, cx);
                     }
                     // A token pasted just now: it is wrong, not revoked.
                     Err(AccountError::Unauthorized) => {
@@ -347,11 +446,48 @@ impl GithubPicker {
         cx.notify();
     }
 
-    fn disconnect(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = account::forget_token() {
-            self.error = Some(explain(&e, cx));
+    /// Removes an account Rumbo keeps a token for. A `gh` login is `gh`'s:
+    /// say how to remove it there instead.
+    fn remove(&mut self, account: &Account, cx: &mut Context<Self>) {
+        if !account.is_token() {
+            self.note = Some(ta(
+                cx,
+                "gh-remove-gh",
+                [("login", account.login.clone().into())],
+            ));
+            cx.notify();
+            return;
         }
-        self.check(cx);
+        match account::forget_token(&account.login) {
+            Ok(()) => {
+                update_settings(cx, |s| s.remove_github_account(&account.login));
+                self.check(Select::Last, cx);
+            }
+            Err(e) => {
+                self.error = Some(explain(&e, cx));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Opens "add an account".
+    fn show_add(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.note = None;
+        self.phase = Phase::Add;
+        cx.notify();
+    }
+
+    /// Leaves "add an account" for the last account used.
+    fn back(&mut self, cx: &mut Context<Self>) {
+        let last = settings(cx).github_last.clone();
+        let account = self
+            .connection
+            .as_ref()
+            .and_then(|c| c.preferred(last.as_deref()).cloned());
+        if let Some(a) = account {
+            self.switch_to(a, cx);
+        }
     }
 
     /// Whether the list is showing (so a repository can be chosen).
@@ -366,17 +502,48 @@ impl GithubPicker {
         }
     }
 
-    fn render_disconnected(&self, gh_installed: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_add(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted_fg = cx.theme().muted_foreground;
         let browser = account::CLIENT_ID.is_some();
+        let gh_installed = self.connection.as_ref().is_some_and(|c| c.gh_installed);
+        let has_accounts = self
+            .connection
+            .as_ref()
+            .is_some_and(|c| !c.accounts.is_empty());
+        let has_gh_login = self
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.accounts.iter().any(|a| a.via == Via::Gh));
         v_flex()
             .gap_3()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted_fg)
-                    .child(t(cx, "gh-connect-why")),
-            )
+            .when(has_accounts, |d| {
+                d.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("gh-back")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::ArrowLeft)
+                                .label(t(cx, "gh-back"))
+                                .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(t(cx, "gh-add-title")),
+                        ),
+                )
+            })
+            .child(div().text_sm().text_color(muted_fg).child(t(
+                cx,
+                if has_accounts {
+                    "gh-add-why"
+                } else {
+                    "gh-connect-why"
+                },
+            )))
             .when(gh_installed || browser, |d| {
                 d.child(
                     h_flex()
@@ -386,8 +553,22 @@ impl GithubPicker {
                                 Button::new("gh-connect-gh")
                                     .small()
                                     .primary()
-                                    .label(t(cx, "gh-connect"))
-                                    .tooltip(t(cx, "gh-connect-gh-tip"))
+                                    .label(t(
+                                        cx,
+                                        if has_accounts {
+                                            "gh-add-account"
+                                        } else {
+                                            "gh-connect"
+                                        },
+                                    ))
+                                    .tooltip(t(
+                                        cx,
+                                        if has_gh_login {
+                                            "gh-add-gh-tip"
+                                        } else {
+                                            "gh-connect-gh-tip"
+                                        },
+                                    ))
                                     .on_click(cx.listener(|this, _, _, cx| this.login_with_gh(cx))),
                             )
                         })
@@ -396,7 +577,14 @@ impl GithubPicker {
                                 Button::new("gh-connect-browser")
                                     .small()
                                     .primary()
-                                    .label(t(cx, "gh-connect"))
+                                    .label(t(
+                                        cx,
+                                        if has_accounts {
+                                            "gh-add-account"
+                                        } else {
+                                            "gh-connect"
+                                        },
+                                    ))
                                     .tooltip(t(cx, "gh-connect-browser-tip"))
                                     .disabled(self.busy)
                                     .on_click(
@@ -521,6 +709,103 @@ impl GithubPicker {
             .into_any_element()
     }
 
+    /// The account in use, a menu to switch to another or add one, and
+    /// what can be done with the one in use.
+    fn render_accounts(&self, account: &Account, cx: &mut Context<Self>) -> AnyElement {
+        let muted_fg = cx.theme().muted_foreground;
+        let weak = cx.entity().downgrade();
+        let accounts: Vec<(Account, String)> = self
+            .connection
+            .as_ref()
+            .map(|c| {
+                c.accounts
+                    .iter()
+                    .map(|a| {
+                        let label = format!("{} ({})", a.login, via_label(a, cx));
+                        (a.clone(), label)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current = account.id();
+        let add_label = t(cx, "gh-add-account");
+        let menu = Button::new("gh-account")
+            .xsmall()
+            .ghost()
+            .icon(IconName::CircleUser)
+            .label(ta(
+                cx,
+                "gh-connected-as",
+                [
+                    ("login", account.login.clone().into()),
+                    ("via", via_label(account, cx).into()),
+                ],
+            ))
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (a, label) in &accounts {
+                    let (a, weak) = (a.clone(), weak.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(a.id() == current)
+                            .on_click(move |_, _, cx| {
+                                weak.update(cx, |this, cx| this.switch_to(a.clone(), cx))
+                                    .ok();
+                            }),
+                    );
+                }
+                let weak = weak.clone();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new(add_label.clone()).on_click(move |_, _, cx| {
+                            weak.update(cx, |this, cx| this.show_add(cx)).ok();
+                        }),
+                    )
+            });
+        let removing = account.clone();
+        h_flex()
+            .gap_1()
+            .text_xs()
+            .text_color(muted_fg)
+            .child(div().flex_1().min_w_0().child(menu))
+            .when(
+                account.via == Via::Gh && account.active && !account.limited,
+                |d| {
+                    d.child(
+                        Button::new("gh-relogin")
+                            .xsmall()
+                            .ghost()
+                            .label(t(cx, "gh-login-again"))
+                            .tooltip(t(cx, "gh-login-again-tip"))
+                            .on_click(cx.listener(|this, _, _, cx| this.login_with_gh(cx))),
+                    )
+                },
+            )
+            .child(
+                Button::new("gh-remove")
+                    .xsmall()
+                    .ghost()
+                    .label(t(
+                        cx,
+                        if account.is_token() {
+                            "gh-disconnect"
+                        } else {
+                            "gh-remove"
+                        },
+                    ))
+                    .tooltip(t(
+                        cx,
+                        if account.is_token() {
+                            "gh-disconnect-tip"
+                        } else {
+                            "gh-remove-tip"
+                        },
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove(&removing, cx))),
+            )
+            .into_any_element()
+    }
+
     fn render_connected(&self, cx: &mut Context<Self>) -> AnyElement {
         let Phase::Connected {
             account,
@@ -577,39 +862,7 @@ impl GithubPicker {
                 }
                 menu
             });
-        let via = match account.via {
-            Via::Gh => t(cx, "gh-via-gh"),
-            Via::Token(_) => t(cx, "gh-via-token"),
-        };
-        let header = h_flex()
-            .gap_2()
-            .text_xs()
-            .text_color(muted_fg)
-            .child(Icon::new(IconName::CircleUser).xsmall())
-            .child(div().flex_1().truncate().child(ta(
-                cx,
-                "gh-connected-as",
-                [("login", me.into()), ("via", via.into())],
-            )))
-            .when(matches!(account.via, Via::Token(_)), |d| {
-                d.child(
-                    Button::new("gh-disconnect")
-                        .xsmall()
-                        .ghost()
-                        .label(t(cx, "gh-disconnect"))
-                        .on_click(cx.listener(|this, _, _, cx| this.disconnect(cx))),
-                )
-            })
-            .when(account.via == Via::Gh && !account.limited, |d| {
-                d.child(
-                    Button::new("gh-relogin")
-                        .xsmall()
-                        .ghost()
-                        .label(t(cx, "gh-login-again"))
-                        .tooltip(t(cx, "gh-login-again-tip"))
-                        .on_click(cx.listener(|this, _, _, cx| this.login_with_gh(cx))),
-                )
-            });
+        let header = self.render_accounts(account, cx);
         // A fine-grained `gh` token hides organizations: say why and offer
         // the browser sign-in, which gives `gh` a full login.
         let limited = account.limited.then(|| {
@@ -763,14 +1016,14 @@ impl GithubPicker {
 
 impl Render for GithubPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let danger = cx.theme().danger;
+        let (danger, muted_fg) = (cx.theme().danger, cx.theme().muted_foreground);
         let body = match &self.phase {
             Phase::Checking => h_flex()
                 .h(px(80.0))
                 .justify_center()
                 .child(Spinner::new().small())
                 .into_any_element(),
-            Phase::Disconnected { gh_installed } => self.render_disconnected(*gh_installed, cx),
+            Phase::Add => self.render_add(cx),
             Phase::Waiting { code, url, .. } => {
                 let code = code.lock().ok().and_then(|c| c.clone());
                 self.render_waiting(code, url.clone(), cx)
@@ -780,6 +1033,9 @@ impl Render for GithubPicker {
         v_flex()
             .gap_2()
             .child(body)
+            .when_some(self.note.clone(), |d, n| {
+                d.child(div().text_xs().text_color(muted_fg).child(n))
+            })
             .when_some(self.error.clone(), |d, e| {
                 d.child(div().text_sm().text_color(danger).child(e))
             })

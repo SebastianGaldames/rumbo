@@ -91,6 +91,9 @@ pub struct Forge {
     pub remote: String,
     /// The account the tool is logged in with, when it says.
     pub login: Option<String>,
+    /// Other accounts the tool has for this host (`gh` keeps several, one
+    /// active at a time).
+    pub others: Vec<String>,
     pub runner: Runner,
 }
 
@@ -428,8 +431,12 @@ pub fn kind_of_host(host: &str, gh_hosts: &[String], glab_hosts: &[String]) -> O
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostLogin {
     pub host: String,
+    /// The active login.
     pub login: Option<String>,
     pub ok: bool,
+    /// The other logins that work on this host (`gh` keeps several, one
+    /// active at a time).
+    pub others: Vec<String>,
 }
 
 /// What a tool says about itself.
@@ -519,8 +526,34 @@ pub fn detect_with(repo: &Path, runner: &Runner) -> Result<Forge, Unavailable> {
         path: url.path.clone(),
         remote: remote.name.clone(),
         login: login.login.clone(),
+        others: login.others.clone(),
         runner: runner.clone(),
     })
+}
+
+/// Makes `login` the tool's active account for the forge's host (`gh auth
+/// switch`). This changes `gh` for every program, not just Rumbo, so the
+/// caller asks first. GitHub only: `glab` keeps one account per host.
+pub fn switch_account(forge: &Forge, login: &str) -> Result<(), ForgeError> {
+    if forge.kind != Kind::GitHub {
+        return Err(ForgeError::from_text(
+            forge.kind,
+            &forge.host,
+            "unsupported",
+        ));
+    }
+    let args: Vec<String> = ["auth", "switch", "--hostname", &forge.host, "--user", login]
+        .map(String::from)
+        .to_vec();
+    let out = forge
+        .runner
+        .run(forge.kind, &std::env::temp_dir(), &args)
+        .map_err(|e| ForgeError::new(forge, &e))?;
+    if out.success {
+        Ok(())
+    } else {
+        Err(ForgeError::new(forge, &out.combined()))
+    }
 }
 
 /// Lists pull requests.

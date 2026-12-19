@@ -96,6 +96,16 @@ impl Palette {
             entry("action-about", IconName::Info, Box::new(ShowAbout)),
             entry("action-clone", IconName::ArrowDown, Box::new(CloneRepo)),
             entry("action-create-repo", IconName::Plus, Box::new(CreateRepo)),
+            entry(
+                "action-github-add",
+                IconName::CircleUser,
+                Box::new(AddGithubAccount),
+            ),
+            entry(
+                "action-github-accounts",
+                IconName::CircleUser,
+                Box::new(ManageGithubAccounts),
+            ),
             entry("action-fetch", IconName::RefreshCw, Box::new(Fetch)),
             entry("action-pull", IconName::ArrowDown, Box::new(Pull)),
             entry("action-push", IconName::ArrowUp, Box::new(Push)),

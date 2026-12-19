@@ -16,6 +16,11 @@
 //! | diff N | `pr-diff-N.diff` | `mr-diff-N.diff` |
 //! | commits of N | (in the view) | `mr-commits-N.json` |
 //! | account lists | `api-user-repos.json`, `api-user-orgs.json`, `api-orgs-NAME-repos.json` | |
+//! | switch account | rewrites `auth.json` | |
+//!
+//! `auth.json` may list several logins: `auth token --user LOGIN` answers a
+//! made-up token for each, and calls run with that token read their answers
+//! from `gh/users/LOGIN/` first (the same names as above).
 //!
 //! A missing auth file means "not logged in". Creating appends the
 //! arguments to `created.log` and answers with a new address (or fails with
@@ -51,16 +56,32 @@ impl Runner {
     /// Runs the tool for `kind` in `repo`. `Err` holds why it could not
     /// start (not installed, for example).
     pub fn run(&self, kind: Kind, repo: &Path, args: &[String]) -> Result<Output, String> {
+        self.run_with(kind, repo, args, None)
+    }
+
+    /// [`Self::run`] with a token for this one run (`GH_TOKEN`): to reach
+    /// GitHub as a `gh` login that is not the active one. The token lives
+    /// only in the child's environment.
+    pub fn run_with(
+        &self,
+        kind: Kind,
+        repo: &Path,
+        args: &[String],
+        token: Option<&str>,
+    ) -> Result<Output, String> {
         match self {
-            Runner::Real => real(kind, repo, args),
-            Runner::Fake(dir) => fake(dir, kind, repo, args),
+            Runner::Real => real(kind, repo, args, token),
+            Runner::Fake(dir) => fake(dir, kind, repo, args, token),
         }
     }
 }
 
-fn real(kind: Kind, repo: &Path, args: &[String]) -> Result<Output, String> {
+fn real(kind: Kind, repo: &Path, args: &[String], token: Option<&str>) -> Result<Output, String> {
     let tool = kind.tool();
     let mut cmd = Command::new(tool);
+    if let Some(token) = token {
+        cmd.env("GH_TOKEN", token);
+    }
     cmd.args(args)
         .current_dir(repo)
         .stdin(Stdio::null())
@@ -122,13 +143,32 @@ fn flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.get(i + 1).map(String::as_str)
 }
 
-fn fake(dir: &Path, kind: Kind, repo: &Path, args: &[String]) -> Result<Output, String> {
+/// The token the fake hands out for a login (`gh auth token --user`).
+const FAKE_TOKEN: &str = "fake-token-";
+
+fn fake(
+    dir: &Path,
+    kind: Kind,
+    repo: &Path,
+    args: &[String],
+    token: Option<&str>,
+) -> Result<Output, String> {
     let tool = kind.tool();
     let base = dir.join(tool);
     if !base.is_dir() {
         return Err(format!("{tool}: executable file not found"));
     }
-    let read = |name: &str| std::fs::read_to_string(base.join(name)).ok();
+    // Run as another login: its answers live in `users/LOGIN/`, falling
+    // back to the common ones.
+    let user_dir = token
+        .and_then(|t| t.strip_prefix(FAKE_TOKEN))
+        .map(|login| base.join("users").join(login));
+    let read = |name: &str| {
+        user_dir
+            .as_ref()
+            .and_then(|d| std::fs::read_to_string(d.join(name)).ok())
+            .or_else(|| std::fs::read_to_string(base.join(name)).ok())
+    };
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let number = args
         .iter()
@@ -156,6 +196,59 @@ fn fake(dir: &Path, kind: Kind, repo: &Path, args: &[String]) -> Result<Output, 
                 fail("No token found. Run glab auth login to authenticate.\n")
             }
         },
+        // `gh auth token --hostname H --user LOGIN`: a made-up token for a
+        // login `auth.json` lists.
+        ["auth", "token", ..] if kind == Kind::GitHub => {
+            let login = flag(args, "--user").unwrap_or_default();
+            let known = read("auth.json").is_some_and(|json| {
+                super::github::parse_status_json(&json).is_some_and(|hosts| {
+                    hosts.iter().any(|h| {
+                        h.login.as_deref() == Some(login) || h.others.iter().any(|o| o == login)
+                    })
+                })
+            });
+            if known && !login.is_empty() {
+                ok(format!(
+                    "{FAKE_TOKEN}{login}
+"
+                ))
+            } else {
+                fail(&format!(
+                    "no oauth token found for github.com account {login}
+"
+                ))
+            }
+        }
+        // `gh auth switch --hostname H --user LOGIN`: marks that login
+        // active in `auth.json`.
+        ["auth", "switch", ..] if kind == Kind::GitHub => {
+            let login = flag(args, "--user").unwrap_or_default();
+            let path = base.join("auth.json");
+            let mut value: serde_json::Value = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+            let mut found = false;
+            if let Some(hosts) = value.get_mut("hosts").and_then(|h| h.as_object_mut()) {
+                for accounts in hosts.values_mut().filter_map(|a| a.as_array_mut()) {
+                    if accounts.iter().any(|a| a["login"] == login) {
+                        for a in accounts.iter_mut() {
+                            let me = a["login"] == login;
+                            found |= me;
+                            a["active"] = serde_json::Value::Bool(me);
+                        }
+                    }
+                }
+            }
+            if found {
+                std::fs::write(&path, value.to_string()).map_err(|e| e.to_string())?;
+                ok(format!(
+                    "✓ Switched active account for github.com to {login}\n"
+                ))
+            } else {
+                fail(&format!("not logged in to github.com account {login}\n"))
+            }
+        }
         [i, "list", ..] if *i == item => {
             let mine = args.iter().any(|a| a == "--author");
             let name = if mine {

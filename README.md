@@ -26,6 +26,17 @@ Installers for each version are on the [Releases](https://github.com/SebastianGa
 
 Rumbo needs [Git](https://git-scm.com/downloads) installed. The installers are not signed yet, so the system warns the first time: on Windows choose "More info" and "Run anyway"; on macOS right-click Rumbo in Applications and choose "Open".
 
+## GitHub accounts
+
+"Clone" can list your GitHub repositories and your organizations' ones. Connect one or more accounts (a personal one and a work one, say) and switch between them in the list:
+
+- With [GitHub CLI](https://cli.github.com) (`gh`) installed, Rumbo uses every account `gh` is logged in to and keeps nothing itself. Accounts added from Rumbo are added to `gh`; remove them with `gh auth logout --user <login>`.
+- Without `gh`, sign in from the browser or paste a personal token. Each account's token is kept only in the system's secure store (Windows Credential Manager, macOS Keychain, Secret Service), and "Disconnect" forgets it.
+
+Pull requests use the account `gh` has active. When a repository belongs to another of your `gh` accounts, Rumbo offers to switch `gh` to it (after asking, since that changes `gh` everywhere).
+
+Fetch, pull, push and clone always go through your own git setup, which Rumbo never hands a token to. To use several GitHub accounts with git over HTTPS, let your credential helper tell them apart (`git config --global credential.useHttpPath true` with Git Credential Manager), or use a different SSH key per account.
+
 ## Build from source
 You need [Rust](https://rustup.rs) (latest stable) and Git. On Linux, also the libraries listed in [the CI workflow](.github/workflows/ci.yml).
 

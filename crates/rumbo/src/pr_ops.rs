@@ -574,6 +574,7 @@ impl RepoView {
             PrStatus::Failed(e) => {
                 let text = forge_problem_text(e, cx);
                 let command = crate::pr_text::command_of(e);
+                let switch = self.other_gh_accounts(e, cx);
                 out.push(
                     v_flex()
                         .pl(px(28.0))
@@ -584,6 +585,7 @@ impl RepoView {
                         .text_color(danger)
                         .child(text)
                         .when_some(command, |d, c| d.child(command_box(c, cx)))
+                        .children(switch)
                         .into_any_element(),
                 );
             }
@@ -602,6 +604,85 @@ impl RepoView {
             }
         }
         out
+    }
+
+    /// When `gh` could not find or open the repository and has other
+    /// logins for its host: the repository may belong to one of them. Says
+    /// so, with a button per login to make it `gh`'s active one.
+    fn other_gh_accounts(&self, e: &ForgeError, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let forge = self.prs.forge.as_ref()?;
+        if forge.kind != forge::Kind::GitHub
+            || forge.others.is_empty()
+            || !matches!(
+                e.problem,
+                forge::Problem::NotFound | forge::Problem::NoPermission
+            )
+        {
+            return None;
+        }
+        let active = forge.login.clone().unwrap_or_default();
+        let muted_fg = cx.theme().muted_foreground;
+        let buttons = forge.others.iter().enumerate().map(|(i, login)| {
+            let login = login.clone();
+            Button::new(("gh-switch", i))
+                .xsmall()
+                .outline()
+                .icon(IconName::CircleUser)
+                .label(ta(
+                    cx,
+                    "pr-switch-account",
+                    [("login", login.clone().into())],
+                ))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.switch_gh_account(login.clone(), window, cx)
+                }))
+        });
+        Some(
+            v_flex()
+                .gap_1p5()
+                .text_color(muted_fg)
+                .child(ta(cx, "pr-other-account", [("login", active.into())]))
+                .child(h_flex().flex_wrap().gap_1().children(buttons))
+                .into_any_element(),
+        )
+    }
+
+    /// Makes `login` `gh`'s active account, after asking (it changes `gh`
+    /// for every program), then reads the pull requests again.
+    fn switch_gh_account(&mut self, login: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(forge) = self.prs.forge.clone() else {
+            return;
+        };
+        let weak = cx.entity().downgrade();
+        confirm(
+            window,
+            ta(cx, "pr-switch-title", [("login", login.clone().into())]),
+            t(cx, "pr-switch-body"),
+            t(cx, "pr-switch-ok"),
+            false,
+            cx,
+            move |window, cx| {
+                let (forge, login, weak) = (forge.clone(), login.clone(), weak.clone());
+                let task = cx
+                    .background_executor()
+                    .spawn(async move { forge::switch_account(&forge, &login) });
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = task.await;
+                        cx.update(|window, cx| {
+                            weak.update(cx, |this, cx| match result {
+                                Ok(()) => this.load_prs(true, cx),
+                                Err(e) => {
+                                    show_forge_error(window, t(cx, "pr-switch-failed"), &e, cx)
+                                }
+                            })
+                            .ok();
+                        })
+                        .ok();
+                    })
+                    .detach();
+            },
+        );
     }
 
     fn pr_row(

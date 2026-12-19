@@ -1,13 +1,20 @@
 //! Connecting to GitHub to list the person's repositories and
 //! organizations, so they can pick one to clone.
 //!
-//! Two ways, in this order:
+//! Several accounts can be connected at once (a personal one and a work
+//! one, say), in two ways:
 //! 1. `gh`, when it is installed and logged in to github.com. Rumbo keeps
-//!    nothing: `gh` owns the login, and the lists come from `gh api`.
-//! 2. A token, from GitHub's browser sign-in (the device flow, when Rumbo has
-//!    an OAuth App client ID) or pasted by the person. It is kept only in the
-//!    system's credential store (Windows Credential Manager, macOS Keychain,
-//!    Secret Service) and the lists come from api.github.com.
+//!    nothing: `gh` owns the logins, and the lists come from `gh api`. Every
+//!    login `gh` has counts; for one that is not `gh`'s active login, its
+//!    token is read with `gh auth token --user` and handed to that one `gh`
+//!    run, never kept.
+//! 2. Tokens, from GitHub's browser sign-in (the device flow, when Rumbo has
+//!    an OAuth App client ID) or pasted by the person. Each is kept only in
+//!    the system's credential store (Windows Credential Manager, macOS
+//!    Keychain, Secret Service), one entry per login, and the lists come
+//!    from api.github.com. Credential stores cannot list their entries
+//!    everywhere, so the caller keeps the logins (no tokens) in the
+//!    settings and passes them in.
 //!
 //! Nothing here runs unless the person connects or opens the list.
 
@@ -30,8 +37,12 @@ pub const TOKEN_URL: &str =
 /// Set at build time; without it the browser sign-in is not offered.
 pub const CLIENT_ID: Option<&str> = option_env!("RUMBO_GITHUB_CLIENT_ID");
 const SCOPES: &str = "repo read:org";
-/// Credential store entry: service and user name.
-const STORE: (&str, &str) = ("rumbo", "github.com");
+/// Credential store service.
+const SERVICE: &str = "rumbo";
+/// The entries of the single token kept before several accounts: the token
+/// and its login.
+const OLD_TOKEN: &str = "github.com";
+const OLD_LOGIN: &str = "github.com:login";
 /// Pages of 100 read at most per list.
 const MAX_PAGES: usize = 10;
 
@@ -50,13 +61,55 @@ pub struct Account {
     /// owner and repositories chosen when it was made: organizations can be
     /// missing. Signing in again in the browser fixes it.
     pub limited: bool,
+    /// `gh`'s active login (the one `gh pr` and `gh api` use by default).
+    /// Always false for a token kept by Rumbo.
+    pub active: bool,
 }
 
-/// What can connect right now.
+impl Account {
+    /// Stays the same between runs: `gh:LOGIN` or `token:LOGIN`.
+    pub fn id(&self) -> String {
+        match self.via {
+            Via::Gh => format!("gh:{}", self.login),
+            Via::Token(_) => format!("token:{}", self.login),
+        }
+    }
+
+    pub fn is_token(&self) -> bool {
+        matches!(self.via, Via::Token(_))
+    }
+}
+
+/// Who is connected right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connection {
     pub gh_installed: bool,
-    pub account: Option<Account>,
+    /// `gh`'s active login first, then its other logins, then Rumbo's
+    /// tokens.
+    pub accounts: Vec<Account>,
+}
+
+impl Connection {
+    pub fn find(&self, id: &str) -> Option<&Account> {
+        self.accounts.iter().find(|a| a.id() == id)
+    }
+
+    /// The account with `id` (the last one used) when it is still
+    /// connected, else the first.
+    pub fn preferred(&self, id: Option<&str>) -> Option<&Account> {
+        id.and_then(|id| self.find(id))
+            .or_else(|| self.accounts.first())
+    }
+
+    /// The accounts to try for a repository of `owner`, best first: the one
+    /// with that login, then the rest in their usual order. (An organization
+    /// owner matches no login; the first account that can read the
+    /// repository is the one to use.)
+    pub fn for_owner(&self, owner: &str) -> Vec<Account> {
+        let mut list = self.accounts.clone();
+        list.sort_by_key(|a| !a.login.eq_ignore_ascii_case(owner));
+        list
+    }
 }
 
 /// A repository of the person or of one of their organizations.
@@ -117,43 +170,61 @@ fn work_dir() -> PathBuf {
 /// Who is connected, checking `gh` first, then the stored token. Reads the
 /// token from the credential store; checks it with GitHub only when it is
 /// first saved.
-pub fn connection() -> Connection {
-    connection_with(&Runner::from_env())
-}
-
-pub fn connection_with(runner: &Runner) -> Connection {
-    let status = tool_status(runner, &work_dir(), Kind::GitHub);
-    let gh_installed = !matches!(status, ToolStatus::Missing);
-    if let ToolStatus::Installed(hosts) = &status
-        && let Some(login) = hosts
-            .iter()
-            .find(|h| h.host == HOST && h.ok)
-            .and_then(|h| h.login.clone())
-    {
-        return Connection {
-            gh_installed,
-            account: Some(Account {
-                login,
-                via: Via::Gh,
-                limited: gh_token_is_fine_grained(runner),
-            }),
-        };
-    }
+pub fn connection(logins: &[String]) -> Connection {
+    let runner = Runner::from_env();
     // The fake never touches the real credential store.
-    let account = match runner {
-        Runner::Real => stored_token().and_then(|token| {
-            let login = stored_login()?;
-            Some(Account {
-                login,
-                via: Via::Token(token),
-                limited: false,
-            })
-        }),
+    let store: Option<&dyn Store> = match runner {
+        Runner::Real => Some(&SystemStore),
         Runner::Fake(_) => None,
     };
+    connection_with(&runner, store, logins)
+}
+
+/// [`connection`] with a chosen runner and credential store. `logins` are
+/// the logins of the tokens kept in `store`.
+pub fn connection_with(
+    runner: &Runner,
+    store: Option<&dyn Store>,
+    logins: &[String],
+) -> Connection {
+    let status = tool_status(runner, &work_dir(), Kind::GitHub);
+    let gh_installed = !matches!(status, ToolStatus::Missing);
+    let mut accounts = Vec::new();
+    if let ToolStatus::Installed(hosts) = &status
+        && let Some(host) = hosts.iter().find(|h| h.host == HOST && h.ok)
+    {
+        if let Some(login) = &host.login {
+            accounts.push(Account {
+                login: login.clone(),
+                via: Via::Gh,
+                limited: gh_token_is_fine_grained(runner),
+                active: true,
+            });
+        }
+        for login in &host.others {
+            accounts.push(Account {
+                login: login.clone(),
+                via: Via::Gh,
+                limited: false,
+                active: false,
+            });
+        }
+    }
+    if let Some(store) = store {
+        for login in logins {
+            if let Some(token) = store.get(&token_key(login)) {
+                accounts.push(Account {
+                    login: login.clone(),
+                    via: Via::Token(token),
+                    limited: false,
+                    active: false,
+                });
+            }
+        }
+    }
     Connection {
         gh_installed,
-        account,
+        accounts,
     }
 }
 
@@ -177,22 +248,52 @@ fn token_line_is_fine_grained(status: &str) -> bool {
     })
 }
 
+// The credential store.
+
+/// Where tokens are kept: the system's credential store, or a fake in
+/// tests.
+pub trait Store {
+    fn get(&self, key: &str) -> Option<String>;
+    fn set(&self, key: &str, value: &str) -> Result<(), AccountError>;
+    /// Removing an entry that is not there is fine.
+    fn delete(&self, key: &str) -> Result<(), AccountError>;
+}
+
+/// The system's credential store (through `keyring`).
+pub struct SystemStore;
+
 fn entry(user: &str) -> Result<keyring::Entry, AccountError> {
-    keyring::Entry::new(STORE.0, user).map_err(|e| AccountError::Store(e.to_string()))
+    keyring::Entry::new(SERVICE, user).map_err(|e| AccountError::Store(e.to_string()))
 }
 
-fn stored_token() -> Option<String> {
-    entry(STORE.1).ok()?.get_password().ok()
+impl Store for SystemStore {
+    fn get(&self, key: &str) -> Option<String> {
+        entry(key).ok()?.get_password().ok()
+    }
+
+    fn set(&self, key: &str, value: &str) -> Result<(), AccountError> {
+        entry(key)?
+            .set_password(value)
+            .map_err(|e| AccountError::Store(e.to_string()))
+    }
+
+    fn delete(&self, key: &str) -> Result<(), AccountError> {
+        match entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(AccountError::Store(e.to_string())),
+        }
+    }
 }
 
-fn stored_login() -> Option<String> {
-    entry(&format!("{}:login", STORE.1))
-        .ok()?
-        .get_password()
-        .ok()
+/// The entry of one login's token: `github.com/LOGIN`. (A slash cannot be
+/// part of a login, so it never meets the old entries.)
+fn token_key(login: &str) -> String {
+    format!("{HOST}/{}", login.to_lowercase())
 }
 
-/// Checks a token with GitHub and keeps it in the credential store.
+/// Checks a token with GitHub and keeps it in the credential store, next to
+/// the other accounts' (replacing only one of the same login). The caller
+/// adds the login to its list.
 pub fn save_token(token: &str) -> Result<Account, AccountError> {
     let token = token.trim().to_string();
     if token.is_empty() {
@@ -204,29 +305,94 @@ pub fn save_token(token: &str) -> Result<Account, AccountError> {
         .and_then(Value::as_str)
         .ok_or_else(|| AccountError::Other("GitHub did not say who you are".into()))?
         .to_string();
-    let store = |user: &str, value: &str| {
-        entry(user)?
-            .set_password(value)
-            .map_err(|e| AccountError::Store(e.to_string()))
-    };
-    store(STORE.1, &token)?;
-    store(&format!("{}:login", STORE.1), &login)?;
+    keep_token(&SystemStore, &login, &token)
+}
+
+fn keep_token(store: &dyn Store, login: &str, token: &str) -> Result<Account, AccountError> {
+    store.set(&token_key(login), token)?;
     Ok(Account {
-        login,
-        via: Via::Token(token),
+        login: login.to_string(),
+        via: Via::Token(token.to_string()),
         limited: false,
+        active: false,
     })
 }
 
-/// Removes the stored token (a `gh` login is left alone: it is `gh`'s).
-pub fn forget_token() -> Result<(), AccountError> {
-    for user in [STORE.1.to_string(), format!("{}:login", STORE.1)] {
-        match entry(&user)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(e) => return Err(AccountError::Store(e.to_string())),
-        }
+/// Removes one login's token (a `gh` login is left alone: it is `gh`'s).
+/// The caller drops the login from its list.
+pub fn forget_token(login: &str) -> Result<(), AccountError> {
+    forget_token_in(&SystemStore, login)
+}
+
+fn forget_token_in(store: &dyn Store, login: &str) -> Result<(), AccountError> {
+    store.delete(&token_key(login))
+}
+
+/// Moves the single token kept before several accounts into its login's
+/// entry and removes the old entries. Returns the login, for the caller's
+/// list, when there was one to move.
+pub fn migrate_old_token() -> Option<String> {
+    match Runner::from_env() {
+        Runner::Real => migrate_old_token_in(&SystemStore),
+        Runner::Fake(_) => None,
     }
-    Ok(())
+}
+
+fn migrate_old_token_in(store: &dyn Store) -> Option<String> {
+    let token = store.get(OLD_TOKEN)?;
+    let login = store.get(OLD_LOGIN)?;
+    keep_token(store, &login, &token).ok()?;
+    let _ = store.delete(OLD_TOKEN);
+    let _ = store.delete(OLD_LOGIN);
+    Some(login)
+}
+
+/// For a `gh` login that is not the active one: its token, read from `gh`
+/// for one run and never kept. `None` for every other account.
+fn gh_token_for(account: &Account, runner: &Runner) -> Result<Option<String>, AccountError> {
+    if account.via != Via::Gh || account.active {
+        return Ok(None);
+    }
+    let out = runner
+        .run(
+            Kind::GitHub,
+            &work_dir(),
+            &[
+                "auth",
+                "token",
+                "--hostname",
+                HOST,
+                "--user",
+                &account.login,
+            ]
+            .map(String::from),
+        )
+        .map_err(AccountError::Other)?;
+    let token = out.stdout.trim().to_string();
+    if !out.success || token.is_empty() {
+        return Err(AccountError::Unauthorized);
+    }
+    Ok(Some(token))
+}
+
+/// Runs `gh` as `account` (with its own token when it is not `gh`'s active
+/// login) and reads the JSON it prints.
+fn gh_api(account: &Account, runner: &Runner, args: &[String]) -> Result<Vec<Value>, AccountError> {
+    let token = gh_token_for(account, runner)?;
+    let out = runner
+        .run_with(Kind::GitHub, &work_dir(), args, token.as_deref())
+        .map_err(AccountError::Other)?;
+    if !out.success {
+        let text = out.combined();
+        return Err(if text.contains("401") {
+            AccountError::Unauthorized
+        } else if crate::problem::explain(&text) == crate::problem::Problem::Network {
+            AccountError::Network(text)
+        } else {
+            AccountError::Other(text)
+        });
+    }
+    Ok(json_stream(&out.stdout))
 }
 
 // Signing in with `gh`.
@@ -446,26 +612,11 @@ fn api_list(account: &Account, runner: &Runner, path: &str) -> Result<Vec<Value>
     let sep = if path.contains('?') { '&' } else { '?' };
     let path = format!("{path}{sep}per_page=100");
     match &account.via {
-        Via::Gh => {
-            let out = runner
-                .run(
-                    Kind::GitHub,
-                    &work_dir(),
-                    &["api".to_string(), "--paginate".to_string(), path],
-                )
-                .map_err(AccountError::Other)?;
-            if !out.success {
-                let text = out.combined();
-                return Err(if text.contains("401") {
-                    AccountError::Unauthorized
-                } else if crate::problem::explain(&text) == crate::problem::Problem::Network {
-                    AccountError::Network(text)
-                } else {
-                    AccountError::Other(text)
-                });
-            }
-            Ok(json_stream(&out.stdout))
-        }
+        Via::Gh => gh_api(
+            account,
+            runner,
+            &["api".to_string(), "--paginate".to_string(), path],
+        ),
         Via::Token(token) => {
             let mut items = Vec::new();
             let mut url = Some(format!("{API}/{path}"));
@@ -484,19 +635,11 @@ fn api_list(account: &Account, runner: &Runner, path: &str) -> Result<Vec<Value>
 /// for lists that can be very long, such as a repository's commits).
 pub(crate) fn api_page(account: &Account, path: &str) -> Result<Vec<Value>, AccountError> {
     match &account.via {
-        Via::Gh => {
-            let out = Runner::from_env()
-                .run(
-                    Kind::GitHub,
-                    &work_dir(),
-                    &["api".to_string(), path.to_string()],
-                )
-                .map_err(AccountError::Other)?;
-            if !out.success {
-                return Err(AccountError::Other(out.combined()));
-            }
-            Ok(json_stream(&out.stdout))
-        }
+        Via::Gh => gh_api(
+            account,
+            &Runner::from_env(),
+            &["api".to_string(), path.to_string()],
+        ),
         Via::Token(token) => {
             let (value, _) = http_get(token, &format!("{API}/{path}"))?;
             Ok(value.as_array().cloned().unwrap_or_default())
@@ -701,6 +844,130 @@ mod tests {
         assert!(parse_repo(&serde_json::json!({})).is_none());
     }
 
+    /// A credential store in memory.
+    #[derive(Default)]
+    struct MemStore(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+    impl Store for MemStore {
+        fn get(&self, key: &str) -> Option<String> {
+            self.0.lock().unwrap().get(key).cloned()
+        }
+        fn set(&self, key: &str, value: &str) -> Result<(), AccountError> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+        fn delete(&self, key: &str) -> Result<(), AccountError> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    fn fake_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rumbo-account-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("gh")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn tokens_of_several_accounts() {
+        let store = MemStore::default();
+        keep_token(&store, "octo", "t1").unwrap();
+        keep_token(&store, "Octo-Work", "t2").unwrap();
+        // Saving one again replaces only that one.
+        keep_token(&store, "octo", "t1b").unwrap();
+        // No `gh` in this fake folder.
+        let dir = std::env::temp_dir().join(format!("rumbo-account-nogh-{}", std::process::id()));
+        let runner = Runner::Fake(dir);
+        let logins = vec![
+            "octo".to_string(),
+            "Octo-Work".to_string(),
+            "gone".to_string(),
+        ];
+        let c = connection_with(&runner, Some(&store), &logins);
+        assert!(!c.gh_installed);
+        assert_eq!(c.accounts.len(), 2);
+        assert_eq!(c.accounts[0].via, Via::Token("t1b".into()));
+        assert_eq!(c.accounts[1].login, "Octo-Work");
+        assert_eq!(c.accounts[1].id(), "token:Octo-Work");
+
+        forget_token_in(&store, "octo").unwrap();
+        let c = connection_with(&runner, Some(&store), &logins);
+        assert_eq!(c.accounts.len(), 1);
+        assert_eq!(c.accounts[0].login, "Octo-Work");
+    }
+
+    #[test]
+    fn moves_the_old_single_token() {
+        let store = MemStore::default();
+        assert_eq!(migrate_old_token_in(&store), None);
+        store.set(OLD_TOKEN, "old").unwrap();
+        store.set(OLD_LOGIN, "octo").unwrap();
+        assert_eq!(migrate_old_token_in(&store).as_deref(), Some("octo"));
+        assert_eq!(store.get(&token_key("octo")).as_deref(), Some("old"));
+        assert_eq!(store.get(OLD_TOKEN), None);
+        assert_eq!(store.get(OLD_LOGIN), None);
+        // Nothing left to move the second time.
+        assert_eq!(migrate_old_token_in(&store), None);
+    }
+
+    #[test]
+    fn every_gh_login_and_the_tokens() {
+        let dir = fake_dir("multi");
+        let gh = dir.join("gh");
+        std::fs::copy(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/fixtures/forge/gh/auth-two-accounts.json"
+            ),
+            gh.join("auth.json"),
+        )
+        .unwrap();
+        std::fs::write(gh.join("api-user-orgs.json"), r#"[{"login":"home"}]"#).unwrap();
+        let work = gh.join("users").join("octo-work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("api-user-orgs.json"), r#"[{"login":"acme"}]"#).unwrap();
+
+        let store = MemStore::default();
+        keep_token(&store, "pasted", "t").unwrap();
+        let runner = Runner::Fake(dir.clone());
+        let c = connection_with(&runner, Some(&store), &["pasted".to_string()]);
+        let ids: Vec<String> = c.accounts.iter().map(Account::id).collect();
+        assert_eq!(ids, ["gh:octo-dev", "gh:octo-work", "token:pasted"]);
+        assert!(c.accounts[0].active);
+        assert!(!c.accounts[1].active);
+
+        // The active login reads through `gh` as is; the other one with its
+        // own token for that run.
+        let home = api_list(&c.accounts[0], &runner, "user/orgs").unwrap();
+        assert_eq!(home[0]["login"], "home");
+        let work = api_list(&c.accounts[1], &runner, "user/orgs").unwrap();
+        assert_eq!(work[0]["login"], "acme");
+
+        // Picking an account.
+        assert_eq!(
+            c.preferred(Some("gh:octo-work")).unwrap().login,
+            "octo-work"
+        );
+        assert_eq!(
+            c.preferred(Some("token:missing")).unwrap().login,
+            "octo-dev"
+        );
+        assert_eq!(c.preferred(None).unwrap().login, "octo-dev");
+        let order: Vec<String> = c
+            .for_owner("Octo-Work")
+            .into_iter()
+            .map(|a| a.login)
+            .collect();
+        assert_eq!(order, ["octo-work", "octo-dev", "pasted"]);
+        let order: Vec<String> = c.for_owner("acme").into_iter().map(|a| a.login).collect();
+        assert_eq!(order, ["octo-dev", "octo-work", "pasted"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn lists_through_fake_gh() {
         let dir = std::env::temp_dir().join(format!("rumbo-account-{}", std::process::id()));
@@ -717,9 +984,9 @@ mod tests {
         )
         .unwrap();
         let runner = Runner::Fake(dir.clone());
-        let c = connection_with(&runner);
+        let c = connection_with(&runner, None, &[]);
         assert!(c.gh_installed);
-        let account = c.account.unwrap();
+        let account = c.accounts[0].clone();
         assert_eq!(account.login, "octo");
         assert_eq!(account.via, Via::Gh);
         let orgs = api_list(&account, &runner, "user/orgs").unwrap();

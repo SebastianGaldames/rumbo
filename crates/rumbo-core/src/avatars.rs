@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::account::{self, Account};
+use crate::account::{self, Account, AccountError, Connection};
 use crate::forge::parse_remote_url;
 
 /// Pages of 100 commits read to find the authors' pictures.
@@ -47,13 +47,32 @@ pub fn noreply_avatar(email: &str) -> Option<String> {
 }
 
 /// Picture addresses by author email (lower case) for the latest commits of
-/// `owner/name` on GitHub.
-pub fn repo_avatars(account: &Account, repo: &str) -> HashMap<String, String> {
+/// `owner/name` on GitHub, asking with the first connected account that can
+/// read the repository: the one named like its owner first. Empty when none
+/// can (or nobody is connected): no pictures, and no error either.
+pub fn repo_avatars_any(connection: &Connection, repo: &str) -> HashMap<String, String> {
+    let owner = repo.split('/').next().unwrap_or_default();
+    connection
+        .for_owner(owner)
+        .iter()
+        .find_map(|a| repo_avatars(a, repo).ok())
+        .unwrap_or_default()
+}
+
+/// Picture addresses by author email (lower case) for the latest commits of
+/// `owner/name` on GitHub. An error when `account` cannot read the
+/// repository at all.
+pub fn repo_avatars(
+    account: &Account,
+    repo: &str,
+) -> Result<HashMap<String, String>, AccountError> {
     let mut found = HashMap::new();
     for page in 1..=PAGES {
         let path = format!("repos/{repo}/commits?per_page=100&page={page}");
-        let Ok(items) = account::api_page(account, &path) else {
-            break;
+        let items = match account::api_page(account, &path) {
+            Ok(items) => items,
+            Err(e) if page == 1 => return Err(e),
+            Err(_) => break,
         };
         let count = items.len();
         for (email, url) in items.iter().filter_map(avatar_of_commit) {
@@ -63,7 +82,7 @@ pub fn repo_avatars(account: &Account, repo: &str) -> HashMap<String, String> {
             break;
         }
     }
-    found
+    Ok(found)
 }
 
 /// The author email and picture address of one commit from GitHub's API.

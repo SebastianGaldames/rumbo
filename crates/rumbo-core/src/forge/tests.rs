@@ -19,6 +19,7 @@ fn forge(kind: Kind, host: &str, path: &str) -> Forge {
         path: path.into(),
         remote: "origin".into(),
         login: Some("someone".into()),
+        others: Vec::new(),
         runner: Runner::Real,
     }
 }
@@ -161,6 +162,16 @@ fn gh_status_json_and_text() {
     assert_eq!(hosts[0].host, "github.com");
     assert_eq!(hosts[0].login.as_deref(), Some("octo-dev"));
     assert!(hosts[0].ok);
+    assert!(hosts[0].others.is_empty());
+
+    // Several logins: the active one, and the others that work.
+    let hosts = github::parse_status_json(&fixture("gh/auth-two-accounts.json")).unwrap();
+    assert_eq!(hosts[0].login.as_deref(), Some("octo-dev"));
+    assert_eq!(hosts[0].others, ["octo-work"]);
+    let text = "github.com\n  ✓ Logged in to github.com account octo-dev (keyring)\n  - Active account: true\n  ✓ Logged in to github.com account octo-work (keyring)\n  - Active account: false\n";
+    let hosts = github::parse_status_text(text);
+    assert_eq!(hosts[0].login.as_deref(), Some("octo-dev"));
+    assert_eq!(hosts[0].others, ["octo-work"]);
 
     let text = "github.com\n  ✓ Logged in to github.com account octo-dev (keyring)\n  - Active account: true\n  - Token: gho_************************************\nghe.example.com\n  X Failed to log in to ghe.example.com account someone (default)\n";
     let hosts = github::parse_status_text(text);
@@ -498,6 +509,23 @@ fn detect_through_the_fake() {
     assert_eq!(forge.kind, Kind::GitHub);
     assert_eq!(forge.path, "example/demo");
     assert_eq!(forge.login.as_deref(), Some("octo-dev"));
+
+    assert!(forge.others.is_empty());
+
+    // Two logins in gh: switching the active one.
+    std::fs::copy(
+        fake.join("gh/auth-two-accounts.json"),
+        fake.join("gh/auth.json"),
+    )
+    .unwrap();
+    let forge = detect_with(&repo.0, &runner).unwrap();
+    assert_eq!(forge.login.as_deref(), Some("octo-dev"));
+    assert_eq!(forge.others, ["octo-work"]);
+    switch_account(&forge, "octo-work").unwrap();
+    let forge = detect_with(&repo.0, &runner).unwrap();
+    assert_eq!(forge.login.as_deref(), Some("octo-work"));
+    assert_eq!(forge.others, ["octo-dev"]);
+    assert!(switch_account(&forge, "nobody").is_err());
 
     // glab is not installed in this fake.
     let repo = repo_with_remote("forge-gl", "git@gitlab.com:group/demo.git");

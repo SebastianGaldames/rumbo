@@ -41,6 +41,8 @@ pub struct NewRepoForm {
     /// that tab is first shown.
     picker: Option<Entity<GithubPicker>>,
     from_github: bool,
+    /// The picker opens on "add an account".
+    github_add: bool,
     name: Entity<InputState>,
     /// The folder the new repository goes in.
     parent: PathBuf,
@@ -74,8 +76,30 @@ pub fn open(
     cx: &mut App,
     on_done: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
 ) {
+    open_with(kind, false, window, cx, on_done);
+}
+
+/// Opens the clone form on its GitHub accounts: on "add an account" when
+/// `add` is set, else on the last account used.
+pub fn open_accounts(
+    add: bool,
+    window: &mut Window,
+    cx: &mut App,
+    on_done: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
+) {
+    open_with(Kind::Clone, add, window, cx, on_done);
+}
+
+fn open_with(
+    kind: Kind,
+    github_add: bool,
+    window: &mut Window,
+    cx: &mut App,
+    on_done: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
+) {
     let parent = default_parent(cx);
-    let form = cx.new(|cx| NewRepoForm::new(kind, parent, Rc::new(on_done), window, cx));
+    let form =
+        cx.new(|cx| NewRepoForm::new(kind, github_add, parent, Rc::new(on_done), window, cx));
     let (title, ok, busy_ok, cancel) = match kind {
         Kind::Clone => (
             t(cx, "clone-title"),
@@ -128,6 +152,7 @@ pub fn open(
 impl NewRepoForm {
     fn new(
         kind: Kind,
+        github_add: bool,
         parent: PathBuf,
         on_done: Done,
         window: &mut Window,
@@ -175,6 +200,7 @@ impl NewRepoForm {
             url,
             picker: None,
             from_github: false,
+            github_add,
             name,
             parent,
             auto_name: String::new(),
@@ -195,7 +221,8 @@ impl NewRepoForm {
         self.from_github = on;
         self.error = None;
         if on && self.picker.is_none() {
-            let picker = cx.new(|cx| GithubPicker::new(window, cx));
+            let add = self.github_add;
+            let picker = cx.new(|cx| GithubPicker::new(add, window, cx));
             let sub = cx.subscribe_in(
                 &picker,
                 window,
