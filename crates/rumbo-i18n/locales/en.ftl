@@ -8,7 +8,8 @@ theme-light = Theme: light
 theme-dark = Theme: dark
 # Label of the button that switches to the other language, in that language.
 switch-language = Español
-no-project = No project
+no-project = No folder
+switch-project = Switch project
 project-summary = Summary
 start-tab = Start
 new-tab = New tab

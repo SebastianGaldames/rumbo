@@ -6,10 +6,9 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, ThemeMode, TitleBar,
-    h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, Theme,
+    ThemeMode, TitleBar, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -28,6 +27,26 @@ use crate::theme::base_blue;
 /// `t` under another name: `close_tab` has a local `t`.
 fn t_(cx: &App, id: &str) -> String {
     t(cx, id)
+}
+
+/// Keeps a control of the title bar clickable. The title bar marks its whole
+/// strip as the window's drag area; on Windows a press over that area is a
+/// press on the system caption, and the window-move loop that follows eats
+/// the release, so the click never happens. Occluding the strip under the
+/// control makes the system see the app's own area there, and stopping the
+/// press keeps it from starting a window move on the other systems.
+fn keep_clicks<E: InteractiveElement>(element: E) -> E {
+    element
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+}
+
+/// [`keep_clicks`] for an element that is not interactive itself (a button).
+fn no_drag(child: impl IntoElement) -> Div {
+    keep_clicks(div().flex_none().child(child))
 }
 
 #[derive(Clone)]
@@ -50,8 +69,15 @@ pub struct Workspace {
     groups: Vec<Group>,
     active: usize,
     start: Entity<StartView>,
+    /// The tabs scroll sideways when they do not fit.
+    tabs_scroll: ScrollHandle,
+    /// The tabs did not fit on the last frame (the arrows show).
+    tabs_overflow: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+/// How far an arrow moves the tabs.
+const TABS_STEP: f32 = 240.0;
 
 pub fn apply_theme(theme: ThemeChoice, window: &mut Window, cx: &mut App) {
     match theme {
@@ -89,6 +115,8 @@ impl Workspace {
             groups: Vec::new(),
             active: 0,
             start,
+            tabs_scroll: ScrollHandle::new(),
+            tabs_overflow: false,
             _subscriptions: vec![appearance, start_events],
         };
         window.focus(&this.focus, cx);
@@ -275,6 +303,15 @@ impl Workspace {
         }
         self.active = g;
         group.active = t;
+        // The summary is not in the row of tabs (the project button shows
+        // it), so the tab's place in the row skips it.
+        if !matches!(group.tabs[t], Tab::Summary(_)) {
+            let place = group.tabs[..t]
+                .iter()
+                .filter(|tab| !matches!(tab, Tab::Summary(_)))
+                .count();
+            self.tabs_scroll.scroll_to_item(place);
+        }
         match group.tabs[t].clone() {
             Tab::Repo(repo) => {
                 repo.update(cx, |r, cx| {
@@ -492,77 +529,131 @@ impl Workspace {
             return h_flex().flex_1();
         };
         let g = self.active;
-        let tabs = group.tabs.iter().enumerate().map(|(i, tab)| {
-            let active = i == group.active;
-            let (label, icon) = match tab {
-                Tab::Start => (t(cx, "start-tab"), IconName::Plus),
-                Tab::Summary(_) => (t(cx, "project-summary"), IconName::LayoutDashboard),
-                Tab::Repo(r) => (r.read(cx).name(), IconName::Folder),
-            };
-            h_flex()
-                .id(("tab", i))
-                .group("tab")
-                .h(px(30.0))
-                .pl_2p5()
-                .pr_1()
-                .gap_1p5()
-                .rounded_md()
-                .text_sm()
-                .cursor_pointer()
-                .when(active, |d| {
-                    d.bg(bg)
-                        .border_1()
-                        .border_color(border)
-                        .text_color(fg)
-                        .font_weight(FontWeight::MEDIUM)
-                })
-                .when(!active, |d| {
-                    d.text_color(muted_fg).hover(move |s| s.bg(hover))
-                })
-                .on_click(cx.listener(move |this, _, window, cx| this.activate(g, i, window, cx)))
-                .child(Icon::new(icon).xsmall().text_color(if active {
-                    base_blue(dark)
-                } else {
-                    muted_fg
-                }))
-                .child(div().max_w(px(160.0)).truncate().child(label))
-                .child(
-                    div()
-                        .id(("close", i))
-                        .flex_none()
-                        .p_0p5()
-                        .rounded_sm()
-                        .when(!active, |d| {
-                            d.invisible().group_hover("tab", |s| s.visible())
-                        })
-                        .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_tab(g, Some(i), window, cx);
-                        }))
-                        .child(Icon::new(IconName::Close).xsmall().text_color(muted_fg)),
-                )
-        });
+        // The project's summary opens from the project button instead.
+        let tabs = group
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| !matches!(tab, Tab::Summary(_)))
+            .map(|(i, tab)| {
+                let active = i == group.active;
+                let (label, icon) = match tab {
+                    Tab::Start => (t(cx, "start-tab"), IconName::Plus),
+                    Tab::Summary(_) => (t(cx, "project-summary"), IconName::LayoutDashboard),
+                    Tab::Repo(r) => (r.read(cx).name(), IconName::Folder),
+                };
+                keep_clicks(h_flex().id(("tab", i)))
+                    .flex_none()
+                    .group("tab")
+                    .h(px(30.0))
+                    .pl_2p5()
+                    .pr_1()
+                    .gap_1p5()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(active, |d| {
+                        d.bg(bg)
+                            .border_1()
+                            .border_color(border)
+                            .text_color(fg)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!active, |d| {
+                        d.text_color(muted_fg).hover(move |s| s.bg(hover))
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.activate(g, i, window, cx)),
+                    )
+                    .child(Icon::new(icon).xsmall().text_color(if active {
+                        base_blue(dark)
+                    } else {
+                        muted_fg
+                    }))
+                    .child(div().max_w(px(160.0)).truncate().child(label))
+                    .child(
+                        div()
+                            .id(("close", i))
+                            .flex_none()
+                            .p_0p5()
+                            .rounded_sm()
+                            .when(!active, |d| {
+                                d.invisible().group_hover("tab", |s| s.visible())
+                            })
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(g, Some(i), window, cx);
+                            }))
+                            .child(Icon::new(IconName::Close).xsmall().text_color(muted_fg)),
+                    )
+            });
+        // Arrows move the tabs sideways when they do not fit; the buttons
+        // on the right of the bar never move.
+        let arrow = |id: &'static str, icon: IconName, step: f32, enabled: bool| {
+            no_drag(
+                Button::new(id)
+                    .ghost()
+                    .xsmall()
+                    .icon(icon)
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let scroll = &this.tabs_scroll;
+                        let (offset, max) = (scroll.offset(), scroll.max_offset());
+                        let x = (offset.x + px(step)).clamp(-max.x, px(0.0));
+                        scroll.set_offset(point(x, offset.y));
+                        cx.notify();
+                    })),
+            )
+        };
+        let offset = self.tabs_scroll.offset().x;
+        let max = self.tabs_scroll.max_offset().x;
+        let overflow = self.tabs_overflow;
         h_flex()
             .flex_1()
+            // A width of zero: the tabs never make the bar wider than the
+            // window, so nothing is pushed out on the right.
+            .w(px(0.0))
             .min_w_0()
             .gap_1()
-            .overflow_hidden()
-            .children(tabs)
             .child(
+                h_flex()
+                    .id("tabs")
+                    .flex_1()
+                    .w(px(0.0))
+                    .min_w_0()
+                    .gap_1()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.tabs_scroll)
+                    .children(tabs),
+            )
+            .when(overflow, |d| {
+                d.child(arrow(
+                    "tabs-left",
+                    IconName::ChevronLeft,
+                    TABS_STEP,
+                    offset < px(0.0),
+                ))
+                .child(arrow(
+                    "tabs-right",
+                    IconName::ChevronRight,
+                    -TABS_STEP,
+                    offset > -max,
+                ))
+            })
+            .child(no_drag(
                 Button::new("new-tab")
                     .ghost()
                     .xsmall()
                     .icon(IconName::Plus)
                     .tooltip(t(cx, "new-tab"))
                     .on_click(cx.listener(|this, _, window, cx| this.show_start(window, cx))),
-            )
+            ))
     }
 
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let dark = theme.is_dark();
-        let (muted_fg, border, bar) = (theme.muted_foreground, theme.border, theme.sidebar);
+        let (border, bar) = (theme.border, theme.sidebar);
         let weak = cx.entity().downgrade();
 
         // Project selector.
@@ -586,115 +677,81 @@ impl Workspace {
             .unwrap_or_else(|| "Rumbo".to_string());
         let active = self.active;
         let open_label = t(cx, "open-folder");
-        let selector = Button::new("project")
-            .ghost()
-            .small()
-            .label(selector_label)
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (i, name) in &groups {
-                    let (i, weak) = (*i, weak.clone());
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(i == active)
-                            .on_click(move |_, window, cx| {
-                                weak.update(cx, |this, cx| {
-                                    let t = this.groups.get(i).map_or(0, |g| g.active);
-                                    this.activate(i, t, window, cx);
-                                })
-                                .ok();
-                            }),
-                    );
-                }
-                if !others.is_empty() {
-                    menu = menu.separator();
-                    for (i, name) in &others {
-                        let (i, weak) = (*i, weak.clone());
-                        menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                            move |_, window, cx| {
-                                weak.update(cx, |this, cx| this.open_project(i, window, cx))
-                                    .ok();
-                            },
-                        ));
-                    }
-                }
-                let weak = weak.clone();
-                menu.separator()
-                    .item(
-                        PopupMenuItem::new(open_label.clone()).on_click(move |_, window, cx| {
-                            weak.update(cx, |this, cx| this.pick_folder(window, cx))
-                                .ok();
-                        }),
-                    )
-            });
-
-        // Current branch and sync state of the active repository.
-        let repo = match self.active_tab() {
-            Some(Tab::Repo(r)) => Some(r),
-            _ => None,
-        };
-        let branch = repo.as_ref().and_then(|r| {
-            r.read(cx).summary().map(|s| {
-                s.current_branch
-                    .clone()
-                    .unwrap_or_else(|| t(cx, "detached"))
-            })
+        // A project's button shows its summary; the arrow next to it opens
+        // the list of projects. Without a project the button is the list.
+        let summary_at = self
+            .groups
+            .get(self.active)
+            .and_then(|g| g.tabs.iter().position(|tab| matches!(tab, Tab::Summary(_))));
+        let summary_on =
+            summary_at.is_some_and(|i| self.groups.get(self.active).is_some_and(|g| g.active == i));
+        let summary_button = summary_at.map(|i| {
+            Button::new("project-summary")
+                .ghost()
+                .small()
+                .icon(
+                    Icon::new(IconName::LayoutDashboard)
+                        .text_color(base_blue(cx.theme().is_dark())),
+                )
+                .label(selector_label.clone())
+                .selected(summary_on)
+                .tooltip(t(cx, "project-summary"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let g = this.active;
+                    this.activate(g, i, window, cx);
+                }))
         });
-        let (unpushed, unpulled) = repo
-            .as_ref()
-            .and_then(|r| r.read(cx).summary().map(|s| (s.unpushed, s.unpulled)))
-            .unwrap_or((None, None));
-        let busy = repo.as_ref().and_then(|r| r.read(cx).busy_status());
-        let is_busy = busy.is_some();
-        let sync_button =
-            |id: &'static str,
-             label: String,
-             icon: IconName,
-             count: Option<usize>,
-             tip: String,
-             run: fn(&mut RepoView, &mut Window, &mut Context<RepoView>)| {
-                let repo = repo.clone();
-                let label = match count.filter(|c| *c > 0) {
-                    Some(c) => format!("{label} {c}"),
-                    None => label,
-                };
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .icon(icon)
-                    .label(label)
-                    .tooltip(tip)
-                    .disabled(is_busy)
-                    .on_click(move |_, window, cx| {
-                        if let Some(repo) = &repo {
-                            repo.update(cx, |r, cx| run(r, window, cx));
-                        }
-                    })
-            };
-        let fetch = sync_button(
-            "fetch",
-            t(cx, "fetch"),
-            IconName::RefreshCw,
-            None,
-            t(cx, "fetch-tip"),
-            |r, w, cx| r.fetch(w, cx),
-        );
-        let pull = sync_button(
-            "pull",
-            t(cx, "pull"),
-            IconName::ArrowDown,
-            unpulled,
-            t(cx, "pull-tip"),
-            |r, w, cx| r.pull(rumbo_core::sync::PullMode::Default, w, cx),
-        );
-        let push = sync_button(
-            "push",
-            t(cx, "push"),
-            IconName::ArrowUp,
-            unpushed,
-            t(cx, "push-tip"),
-            |r, w, cx| r.push(w, cx),
-        );
+        let menu_button = if summary_at.is_some() {
+            Button::new("project")
+                .ghost()
+                .small()
+                .icon(IconName::ChevronDown)
+                .tooltip(t(cx, "switch-project"))
+        } else {
+            Button::new("project")
+                .ghost()
+                .small()
+                .icon(IconName::Folder)
+                .label(selector_label)
+                .dropdown_caret(true)
+        };
+        let selector = menu_button.dropdown_menu(move |mut menu, _, _| {
+            for (i, name) in &groups {
+                let (i, weak) = (*i, weak.clone());
+                menu = menu.item(
+                    PopupMenuItem::new(name.clone())
+                        .checked(i == active)
+                        .on_click(move |_, window, cx| {
+                            weak.update(cx, |this, cx| {
+                                let t = this.groups.get(i).map_or(0, |g| g.active);
+                                this.activate(i, t, window, cx);
+                            })
+                            .ok();
+                        }),
+                );
+            }
+            if !others.is_empty() {
+                menu = menu.separator();
+                for (i, name) in &others {
+                    let (i, weak) = (*i, weak.clone());
+                    menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                        move |_, window, cx| {
+                            weak.update(cx, |this, cx| this.open_project(i, window, cx))
+                                .ok();
+                        },
+                    ));
+                }
+            }
+            let weak = weak.clone();
+            menu.separator()
+                .item(
+                    PopupMenuItem::new(open_label.clone()).on_click(move |_, window, cx| {
+                        weak.update(cx, |this, cx| this.pick_folder(window, cx))
+                            .ok();
+                    }),
+                )
+        });
+
         let theme_icon = match self.theme {
             ThemeChoice::System => IconName::Palette,
             ThemeChoice::Light => IconName::Sun,
@@ -716,13 +773,11 @@ impl Workspace {
             .pr_2()
             .gap_1()
             .child(
-                h_flex()
-                    .id("about")
+                keep_clicks(h_flex().id("about"))
                     .flex_none()
                     .pl_1()
                     .rounded_md()
                     .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(|_, window, cx| crate::about::open(window, cx))
                     .pr_1()
                     .gap_1p5()
@@ -731,64 +786,35 @@ impl Workspace {
             )
             .when(!self.groups.is_empty(), |d| {
                 d.child(div().w(px(1.0)).h(px(18.0)).bg(border))
-                    .child(selector)
+                    .children(summary_button.map(no_drag))
+                    .child(no_drag(selector))
                     .child(div().w(px(1.0)).h(px(18.0)).bg(border))
             })
             .child(self.render_tabs(cx))
-            .when_some(branch, |d, branch| {
-                d.child(
-                    h_flex()
-                        .flex_none()
-                        .gap_1p5()
-                        .px_2()
-                        .text_xs()
-                        .text_color(muted_fg)
-                        .child(Icon::new(IconName::Network).xsmall())
-                        .child(div().max_w(px(180.0)).truncate().child(branch)),
-                )
-                .when_some(busy, |d, (label, progress)| {
-                    d.child(
-                        h_flex()
-                            .flex_none()
-                            .max_w(px(260.0))
-                            .gap_1p5()
-                            .px_2()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child(Spinner::new().xsmall().color(base_blue(dark)))
-                            .child(div().flex_none().child(label))
-                            .child(div().min_w_0().truncate().child(progress)),
-                    )
-                })
-                .child(fetch)
-                .child(pull)
-                .child(push)
-                .child(div().w(px(1.0)).h(px(18.0)).bg(border))
-            })
-            .child(
+            .child(no_drag(
                 Button::new("theme")
                     .ghost()
                     .small()
                     .icon(theme_icon)
                     .tooltip(theme_label)
                     .on_click(cx.listener(|this, _, window, cx| this.cycle_theme(window, cx))),
-            )
-            .child(
+            ))
+            .child(no_drag(
                 Button::new("lang")
                     .ghost()
                     .small()
                     .icon(IconName::Globe)
                     .label(t(cx, "switch-language"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_language(cx))),
-            )
-            .child(
+            ))
+            .child(no_drag(
                 Button::new("open")
                     .ghost()
                     .small()
                     .icon(IconName::FolderOpen)
                     .tooltip(t(cx, "open-folder"))
                     .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
-            );
+            ));
 
         // The window's own title bar: drag to move, double click to maximize,
         // and the minimize, maximize and close buttons in the app's colors.
@@ -802,7 +828,16 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Whether the tabs fit is known after layout: check on the next
+        // frame and redraw only when it changed (to show or hide arrows).
+        cx.on_next_frame(window, |this, _, cx| {
+            let overflow = this.tabs_scroll.max_offset().x > px(0.5);
+            if overflow != this.tabs_overflow {
+                this.tabs_overflow = overflow;
+                cx.notify();
+            }
+        });
         let theme = cx.theme();
         let (bg, fg) = (theme.background, theme.foreground);
         let body: AnyElement = match self.active_tab() {

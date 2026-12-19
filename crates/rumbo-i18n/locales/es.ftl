@@ -8,7 +8,8 @@ theme-light = Tema: claro
 theme-dark = Tema: oscuro
 # Botón que cambia al otro idioma, escrito en ese idioma.
 switch-language = English
-no-project = Sin proyecto
+no-project = Sin carpeta
+switch-project = Cambiar de proyecto
 project-summary = Resumen
 start-tab = Inicio
 new-tab = Nueva pestaña

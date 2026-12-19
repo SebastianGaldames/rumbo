@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -47,6 +48,7 @@ pub struct SummaryView {
     /// Rows still to fetch.
     queue: VecDeque<usize>,
     running: usize,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<OpenRepo> for SummaryView {}
@@ -59,6 +61,7 @@ impl SummaryView {
             fetches: Vec::new(),
             queue: VecDeque::new(),
             running: 0,
+            scroll: ScrollHandle::new(),
         };
         this.reload(cx);
         this
@@ -335,14 +338,16 @@ impl Render for SummaryView {
                 }
             }
         });
+        // The title stays put; only the table's rows scroll, under its
+        // header, with their own scrollbar.
         v_flex()
             .id("summary")
             .size_full()
             .bg(bg)
             .text_color(fg)
-            .overflow_y_scroll()
             .child(
                 h_flex()
+                    .flex_none()
                     .px_4()
                     .pt_5()
                     .pb_3()
@@ -379,15 +384,35 @@ impl Render for SummaryView {
                     ),
             )
             .child(
+                // As tall as its rows, up to the bottom of the window.
                 v_flex()
+                    .flex_initial()
+                    .min_h_0()
                     .mx_4()
                     .mb_4()
                     .rounded_lg()
                     .border_1()
                     .border_color(border)
                     .overflow_hidden()
-                    .child(header)
-                    .children(rows),
+                    .child(div().flex_none().child(header))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_initial()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                v_flex()
+                                    .id("summary-rows")
+                                    .flex_initial()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .child(v_flex().flex_none().children(rows)),
+                            )
+                            .vertical_scrollbar(&self.scroll),
+                    ),
             )
     }
 }
