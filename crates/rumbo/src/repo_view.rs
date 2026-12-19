@@ -8,7 +8,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -38,11 +37,11 @@ use crate::conflicts::{ConflictsEvent, ConflictsPanel, Pick, operation_key};
 use crate::detail::{DetailEvent, DetailPanel};
 use crate::file_history::{HistoryEvent, HistoryPanel};
 use crate::graph_paint::{self, CommitPaint, ROW_HEIGHT, graph_width};
-use crate::ops::{FormSpec, NameForm, confirm, notify_ok, show_error, spawn_op};
+use crate::ops::{Choice, FormSpec, NameForm, choose, confirm, notify_ok, show_error, spawn_op};
 use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent};
 use crate::pr_panel::{PrEvent, PrPanel};
 use crate::state::{i18n, log_timing, settings, t, ta, update_settings};
-use crate::theme::{author_color, change_color, change_letter, initials, pending, slot_color};
+use crate::theme::{author_color, initials, pending, slot_color};
 
 #[path = "branch_col.rs"]
 mod branch_col;
@@ -50,6 +49,8 @@ mod branch_col;
 mod pr_ops;
 #[path = "repo_ops.rs"]
 mod repo_ops;
+#[path = "toolbar.rs"]
+mod toolbar;
 
 /// Search results shown at most.
 const MAX_MATCHES: usize = 5_000;
@@ -57,6 +58,66 @@ const MAX_MATCHES: usize = 5_000;
 struct Loaded {
     snap: Arc<RepoSnapshot>,
     graph: Arc<Graph>,
+    /// Branches to list first (see [`recent_branches`]).
+    recent: Vec<usize>,
+}
+
+/// Branches the left column always shows (the current one among them);
+/// the rest wait behind "+N".
+const RECENT_BRANCHES: usize = 3;
+
+/// The branches to list first, as indexes into the snapshot's refs, the
+/// one whose commit is newest first: every local branch, and the remote
+/// branches that have no local one of the same name (a remote copy of a
+/// local branch is not listed twice).
+fn recent_branches(snap: &RepoSnapshot) -> Vec<usize> {
+    let locals: HashSet<&str> = snap
+        .refs
+        .iter()
+        .filter(|r| r.kind == RefKind::Local)
+        .map(|r| r.name.as_str())
+        .collect();
+    let picked: Vec<usize> = snap
+        .refs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| match r.kind {
+            RefKind::Local => true,
+            // `origin` alone or `origin/HEAD` is the remote's default
+            // pointer, not a branch.
+            RefKind::Remote => {
+                r.name.contains('/')
+                    && !r.name.ends_with("/HEAD")
+                    && branch_of(r).is_some_and(|b| !locals.contains(b))
+            }
+            RefKind::Tag => false,
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let mut time: HashMap<&str, u64> = picked
+        .iter()
+        .map(|&i| (snap.refs[i].target.as_str(), 0))
+        .collect();
+    let mut left = time.len();
+    for c in &snap.commits {
+        if left == 0 {
+            break;
+        }
+        if let Some(t) = time.get_mut(c.id.as_str())
+            && *t == 0
+        {
+            *t = c.time;
+            left -= 1;
+        }
+    }
+    let when = |i: usize| time.get(snap.refs[i].target.as_str()).copied().unwrap_or(0);
+    let mut sorted = picked.clone();
+    sorted.sort_by(|&a, &b| {
+        when(b)
+            .cmp(&when(a))
+            .then_with(|| snap.refs[a].name.cmp(&snap.refs[b].name))
+    });
+    sorted
 }
 
 /// Read along with the snapshot: things `gix` does not cover.
@@ -140,6 +201,8 @@ pub struct RepoView {
     items: Rc<Vec<ListItem>>,
     expanded: HashSet<usize>,
     show_all: bool,
+    /// The left column lists every branch, not only the newest ones.
+    all_branches: bool,
     selected: Option<Sel>,
     scroll: UniformListScrollHandle,
     search: Entity<InputState>,
@@ -180,6 +243,9 @@ pub struct RepoView {
     avatars_asked: bool,
     /// A menu open at a point (after a drop, or a "+N").
     popup: Option<branch_col::Popup>,
+    /// Commits whose other branch labels are shown stacked under the
+    /// main one (their arrow was pressed).
+    expanded_labels: HashSet<String>,
     watcher: Option<RepoWatcher>,
     generation: u64,
     reload_again: bool,
@@ -290,6 +356,7 @@ impl RepoView {
             items: Rc::new(Vec::new()),
             expanded: HashSet::new(),
             show_all: false,
+            all_branches: false,
             selected: None,
             scroll: UniformListScrollHandle::new(),
             search,
@@ -321,6 +388,7 @@ impl RepoView {
             avatars: Rc::new(HashMap::new()),
             avatars_asked: false,
             popup: None,
+            expanded_labels: HashSet::new(),
             watcher: None,
             generation: 0,
             reload_again: false,
@@ -529,9 +597,11 @@ impl RepoView {
         }
         self.changes = Rc::new(snap.changes.clone());
         self.work = Rc::new(snap.work.clone());
+        let recent = recent_branches(&snap);
         self.loaded = Some(Rc::new(Loaded {
             snap,
             graph: Arc::new(graph),
+            recent,
         }));
         self.status = Status::Ready;
         self.expanded.clear();
@@ -1085,7 +1155,9 @@ impl RepoView {
         self.switch_then(name, None, window, cx);
     }
 
-    /// Switches to a branch, then runs `then` if it worked.
+    /// Switches to a branch, then runs `then` if it worked. With
+    /// uncommitted changes it asks first: put them in a stash (the default)
+    /// or bring them along.
     pub(crate) fn switch_then(
         &mut self,
         name: String,
@@ -1099,17 +1171,76 @@ impl RepoView {
             }
             return;
         }
+        if self.changes.is_empty() {
+            return self.switch_now(name, false, then, window, cx);
+        }
+        // The choices are `Fn`; `then` runs once, from whichever is taken.
+        let then = Rc::new(std::cell::RefCell::new(then));
+        let weak = cx.entity().downgrade();
+        let choice = |label: String, primary: bool, stash: bool| {
+            let (weak, name, then) = (weak.clone(), name.clone(), then.clone());
+            Choice::new(label, primary, move |window, cx| {
+                let then = then.borrow_mut().take();
+                weak.update(cx, |this, cx| {
+                    this.switch_now(name.clone(), stash, then, window, cx)
+                })
+                .ok();
+            })
+        };
+        let choices = vec![
+            choice(t(cx, "switch-carry"), false, false),
+            choice(t(cx, "switch-stash"), true, true),
+        ];
+        choose(
+            window,
+            ta(cx, "switch-changes-title", [("name", name.clone().into())]),
+            ta(
+                cx,
+                "switch-changes-body",
+                [("count", self.changes.len().into())],
+            ),
+            choices,
+            cx,
+        );
+    }
+
+    /// Switches, first putting the uncommitted changes in a stash when
+    /// `stash` is set (they come back with "Pop"). If switching fails, the
+    /// stash is applied back, so nothing is left aside by surprise.
+    fn switch_now(
+        &mut self,
+        name: String,
+        stash: bool,
+        then: Option<repo_ops::AfterPush>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let repo = self.path.clone();
-        let carry = !self.changes.is_empty();
+        let carry = !stash && !self.changes.is_empty();
         let target = name.clone();
+        let from = self.current_branch().unwrap_or_else(|| t(cx, "detached"));
+        let message = ta(
+            cx,
+            "auto-stash-message",
+            [("from", from.into()), ("to", name.clone().into())],
+        );
         spawn_op(
             window,
             cx,
-            move || rumbo_core::write::switch_branch(&repo, &target),
+            move || {
+                let stashed = stash && rumbo_core::stash::save(&repo, Some(&message), true)?;
+                let result = rumbo_core::write::switch_branch(&repo, &target);
+                if result.is_err() && stashed {
+                    let _ = rumbo_core::stash::apply(&repo, 0, true);
+                }
+                result.map(|()| stashed)
+            },
             move |this, result, window, cx| {
                 match result {
-                    Ok(()) => {
-                        let id = if carry {
+                    Ok(stashed) => {
+                        let id = if stashed {
+                            "branch-switched-stash"
+                        } else if carry {
                             "branch-switched-carry"
                         } else {
                             "branch-switched"
@@ -1965,84 +2096,10 @@ impl RepoView {
 
     fn render_left(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let dark = theme.is_dark();
-        let (muted_fg, hover, sidebar, border) = (
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.sidebar,
-            theme.sidebar_border,
-        );
+        let (muted_fg, sidebar, border) =
+            (theme.muted_foreground, theme.sidebar, theme.sidebar_border);
         let loaded = self.loaded.clone();
         let mut col = v_flex().py_2().gap_0p5();
-
-        // Changes.
-        let changes = self.changes.clone();
-        col = col.child(self.section_header(
-            Section::Changes,
-            t(cx, "section-changes"),
-            Some(changes.len()),
-            cx,
-        ));
-        if self.open[Section::Changes as usize] {
-            if changes.is_empty() {
-                col = col.child(
-                    div()
-                        .pl(px(28.0))
-                        .pb_1()
-                        .text_xs()
-                        .text_color(muted_fg)
-                        .child(t(cx, "nothing-to-commit")),
-                );
-            } else {
-                for (i, change) in changes.iter().take(8).enumerate() {
-                    let path = change.path.clone();
-                    let name = change
-                        .path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or_default()
-                        .to_string();
-                    col = col.child(
-                        h_flex()
-                            .id(("change", i))
-                            .pl(px(28.0))
-                            .pr_3()
-                            .h(px(24.0))
-                            .gap_2()
-                            .rounded_md()
-                            .text_sm()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select(Sel::Uncommitted, true, cx);
-                                this.changes_panel.update(cx, |p, cx| {
-                                    p.select_path(&path, window, cx);
-                                    p.focus_list(window, cx);
-                                });
-                            }))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(10.0))
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(change_color(change.kind, dark))
-                                    .child(change_letter(change.kind)),
-                            )
-                            .child(div().flex_1().min_w_0().truncate().child(name)),
-                    );
-                }
-                if changes.len() > 8 {
-                    col = col.child(
-                        div()
-                            .pl(px(28.0))
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child(format!("+{}", changes.len() - 8)),
-                    );
-                }
-            }
-        }
 
         // Branches.
         let refs: Vec<Ref> = loaded
@@ -2074,33 +2131,87 @@ impl RepoView {
         ));
         if self.open[Section::Branches as usize] {
             col = col.child(
-                v_flex()
-                    .pl(px(24.0))
-                    .pr_3()
-                    .py_1()
-                    .gap_1p5()
-                    .child(
-                        Input::new(&self.branch_filter)
-                            .xsmall()
-                            .prefix(Icon::new(IconName::Search).xsmall().text_color(muted_fg)),
-                    )
-                    .child(
-                        Checkbox::new("show-all")
-                            .xsmall()
-                            .checked(self.show_all)
-                            .label(t(cx, "show-all-branches"))
-                            .on_click(
-                                cx.listener(|this, _: &bool, _, cx| this.toggle_show_all(cx)),
-                            ),
-                    ),
+                v_flex().pl(px(24.0)).pr_3().py_1().gap_1p5().child(
+                    Input::new(&self.branch_filter)
+                        .xsmall()
+                        .prefix(Icon::new(IconName::Search).xsmall().text_color(muted_fg)),
+                ),
             );
             if let Some(loaded) = &loaded {
                 let graph = loaded.graph.clone();
                 let current = loaded.snap.summary.current_branch.clone();
-                for r in &local {
+                // Without a filter: the current branch and the newest
+                // others, [`RECENT_BRANCHES`] in all; the rest (remote ones
+                // too) behind "+N".
+                let all = self.all_branches || !filter.is_empty();
+                let snap_refs = &loaded.snap.refs;
+                let is_current = |r: &Ref| {
+                    r.kind == RefKind::Local && current.as_deref() == Some(r.name.as_str())
+                };
+                let mut shown: Vec<&Ref> = Vec::new();
+                if all {
+                    // Every local branch, newest first; remote ones below.
+                    for &i in &loaded.recent {
+                        let r = &snap_refs[i];
+                        if r.kind == RefKind::Local && local.iter().any(|l| l.name == r.name) {
+                            shown.push(r);
+                        }
+                    }
+                } else {
+                    let has_current = loaded.recent.iter().any(|&i| is_current(&snap_refs[i]));
+                    let mut others = RECENT_BRANCHES - usize::from(has_current);
+                    for &i in &loaded.recent {
+                        let r = &snap_refs[i];
+                        if is_current(r) {
+                            shown.push(r);
+                        } else if others > 0 {
+                            others -= 1;
+                            shown.push(r);
+                        }
+                    }
+                }
+                for r in &shown {
                     col = col.child(self.branch_row(r, &graph, current.as_deref(), cx));
                 }
-                if (self.show_all || !filter.is_empty()) && !remote.is_empty() {
+                let hidden = if all {
+                    0
+                } else {
+                    (local.len() + remote.len()).saturating_sub(shown.len())
+                };
+                if filter.is_empty() && (hidden > 0 || self.all_branches) {
+                    let label = if self.all_branches {
+                        t(cx, "branches-show-fewer")
+                    } else {
+                        ta(cx, "branches-show-more", [("count", hidden.into())])
+                    };
+                    col = col.child(
+                        div()
+                            .id("branches-more")
+                            .ml(px(28.0))
+                            .mr_3()
+                            .my_0p5()
+                            .px_1p5()
+                            .h(px(22.0))
+                            .flex()
+                            .items_center()
+                            .rounded_md()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(cx.theme().list_hover))
+                            .child(label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                // Remote branches and tags show in the graph
+                                // along with the whole list.
+                                this.all_branches = !this.all_branches;
+                                if this.show_all != this.all_branches {
+                                    this.toggle_show_all(cx);
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                if all && !remote.is_empty() {
                     col = col.child(
                         div()
                             .pl(px(28.0))
@@ -2312,7 +2423,8 @@ impl RepoView {
                             base.as_deref(),
                             &remote_names,
                         );
-                        let (label_cell, connector) = self.label_cell(i, labels, graph, cx);
+                        let (label_cell, connector) =
+                            self.label_cell(i, &commit.id, labels, graph, cx);
                         let (cell, dimmed) = match graph_row {
                             Some(r) => {
                                 let paint = CommitPaint {
@@ -2472,15 +2584,7 @@ impl RepoView {
                             .children(chips),
                     )
             })
-            .when(loaded.is_none(), |d| d.child(div().flex_1()))
-            .child(
-                div().flex_none().w(px(240.0)).child(
-                    Input::new(&self.search)
-                        .xsmall()
-                        .prefix(Icon::new(IconName::Search).xsmall().text_color(muted_fg))
-                        .cleanable(true),
-                ),
-            );
+            .when(loaded.is_none(), |d| d.child(div().flex_1()));
         center = center.child(strip);
         if self.in_conflict() && loaded.is_some() {
             center = center.child(self.render_banner(cx));
@@ -2580,6 +2684,7 @@ impl Render for RepoView {
             self.search
                 .update(cx, |s, cx| s.set_placeholder(b, window, cx));
         }
+        let toolbar = self.render_toolbar(window, cx);
         let left = self.render_left(cx);
         let center = self.render_center(cx);
         let border = cx.theme().border;
@@ -2635,6 +2740,7 @@ impl Render for RepoView {
             .on_action(cx.listener(|this, _: &Push, w, cx| this.push(w, cx)))
             .on_action(cx.listener(|this, _: &PushTags, w, cx| this.push_tags(None, w, cx)))
             .on_action(cx.listener(|this, _: &SaveStash, w, cx| this.save_stash(w, cx)))
+            .on_action(cx.listener(|this, _: &PopStash, w, cx| this.pop_latest_stash(w, cx)))
             .on_action(cx.listener(|this, _: &ShowConflicts, _, cx| this.show_conflicts(cx)))
             .on_action(cx.listener(|this, _: &PrevConflict, _, cx| this.conflict_step(-1, cx)))
             .on_action(cx.listener(|this, _: &NextConflict, _, cx| this.conflict_step(1, cx)))
@@ -2653,35 +2759,40 @@ impl Render for RepoView {
             }))
             .relative()
             .size_full()
+            .flex()
+            .flex_col()
+            .child(toolbar)
             .child(
-                h_resizable("repo")
-                    .with_state(&self.resizable)
-                    .child(
-                        resizable_panel()
-                            .size(px(250.0))
-                            .size_range(px(180.0)..px(480.0))
-                            .fixed()
-                            .child(left),
-                    )
-                    .child(resizable_panel().child(center))
-                    .child(
-                        resizable_panel()
-                            .size(px(460.0))
-                            // The commit box needs room: a narrower panel
-                            // would cut its button.
-                            .size_range(px(420.0)..px(2400.0))
-                            .fixed()
-                            .visible(self.panel_open && !self.diff_big)
-                            .when(!self.diff_big, |d| {
-                                d.child(
-                                    div()
-                                        .size_full()
-                                        .border_l_1()
-                                        .border_color(border)
-                                        .child(self.right_panel()),
-                                )
-                            }),
-                    ),
+                div().flex_1().min_h_0().child(
+                    h_resizable("repo")
+                        .with_state(&self.resizable)
+                        .child(
+                            resizable_panel()
+                                .size(px(250.0))
+                                .size_range(px(180.0)..px(480.0))
+                                .fixed()
+                                .child(left),
+                        )
+                        .child(resizable_panel().child(center))
+                        .child(
+                            resizable_panel()
+                                .size(px(460.0))
+                                // The commit box needs room: a narrower panel
+                                // would cut its button.
+                                .size_range(px(420.0)..px(2400.0))
+                                .fixed()
+                                .visible(self.panel_open && !self.diff_big)
+                                .when(!self.diff_big, |d| {
+                                    d.child(
+                                        div()
+                                            .size_full()
+                                            .border_l_1()
+                                            .border_color(border)
+                                            .child(self.right_panel()),
+                                    )
+                                }),
+                        ),
+                ),
             )
             .when(self.diff_big && self.panel_open, |d| {
                 d.child(

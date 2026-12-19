@@ -118,6 +118,7 @@ impl Palette {
                 Box::new(CompareBranches),
             ),
             entry("action-stash", IconName::Inbox, Box::new(SaveStash)),
+            entry("action-pop-stash", IconName::Inbox, Box::new(PopStash)),
             entry("action-show-prs", IconName::Eye, Box::new(ShowPullRequests)),
             entry(
                 "action-create-pr",

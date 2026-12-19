@@ -23,7 +23,10 @@ icon_assets!(
         FileCode,
         Download,
         FolderPlus,
-        Lock
+        Lock,
+        GitBranchPlus,
+        Archive,
+        ArchiveRestore
     ]
 );
 
@@ -88,3 +91,6 @@ pub const WHOLE_FILE: IconName = IconName::FileCode;
 pub const CLONE: IconName = IconName::Download;
 pub const NEW_REPO: IconName = IconName::FolderPlus;
 pub const PRIVATE: IconName = IconName::Lock;
+pub const NEW_BRANCH: IconName = IconName::GitBranchPlus;
+pub const STASH: IconName = IconName::Archive;
+pub const POP: IconName = IconName::ArchiveRestore;

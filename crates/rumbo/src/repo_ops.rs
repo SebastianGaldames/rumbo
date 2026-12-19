@@ -630,6 +630,14 @@ impl RepoView {
         });
     }
 
+    /// "Pop": applies the most recent stash and deletes it.
+    pub fn pop_latest_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.stashes.first().cloned() {
+            Some(stash) => self.apply_stash(stash, true, window, cx),
+            None => notify_info(window, t(cx, "stash-empty"), cx),
+        }
+    }
+
     pub fn apply_stash(
         &mut self,
         stash: Stash,

@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -65,6 +66,24 @@ struct Selected {
     path: String,
 }
 
+/// Height of a row in the list of files.
+const FILE_ROW: f32 = 26.0;
+/// How long a file takes to slide into its new list, or out of the old one.
+const MOVE_TIME: Duration = Duration::from_millis(200);
+
+/// A file just checked or unchecked: it shows in its new list right away
+/// (before git is done) and grows in there, while a fading copy shrinks
+/// where it was, so the rows below glide instead of jumping.
+struct Moving {
+    path: String,
+    from: Area,
+    /// Where it was in the old list.
+    from_index: usize,
+    file: FileChange,
+    /// Restarts the animations on every move.
+    generation: u64,
+}
+
 pub struct ChangesPanel {
     repo: PathBuf,
     work: Rc<WorkingChanges>,
@@ -96,6 +115,9 @@ pub struct ChangesPanel {
     /// A block being edited in "changes only".
     block_edit: Option<BlockEdit>,
     block_sub: Option<Subscription>,
+    /// The file last checked or unchecked, for the animation.
+    moving: Option<Moving>,
+    move_generation: u64,
     /// The panel's own focus, for the enlarge button.
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -167,6 +189,8 @@ impl ChangesPanel {
             whole_sub: None,
             block_edit: None,
             block_sub: None,
+            moving: None,
+            move_generation: 0,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -264,16 +288,6 @@ impl ChangesPanel {
             area: *area,
             path: f.path.clone(),
         })
-    }
-
-    /// Chooses a file by path (the unstaged side first).
-    pub fn select_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let area = if self.work.unstaged.iter().any(|f| f.path == path) {
-            Area::Unstaged
-        } else {
-            Area::Staged
-        };
-        self.select(area, path.to_string(), window, cx);
     }
 
     /// Chooses a file, after asking about unsaved edits of another one.
@@ -395,6 +409,40 @@ impl ChangesPanel {
         );
     }
 
+    /// Moves a file to the other list at once, as git will (the real lists
+    /// replace these when git is done), and starts the animation.
+    fn move_file(&mut self, from: Area, file: &FileChange) {
+        let mut work = (*self.work).clone();
+        let (src, dst) = match from {
+            Area::Unstaged => (&mut work.unstaged, &mut work.staged),
+            Area::Staged => (&mut work.staged, &mut work.unstaged),
+        };
+        let Some(index) = src.iter().position(|f| f.path == file.path) else {
+            return;
+        };
+        let removed = src.remove(index);
+        // A file changed again after staging is in both lists already.
+        if !dst.iter().any(|f| f.path == file.path) {
+            let mut moved = removed.clone();
+            moved.kind = match (from, moved.kind) {
+                (Area::Unstaged, ChangeKind::Untracked) => ChangeKind::Added,
+                (Area::Staged, ChangeKind::Added) => ChangeKind::Untracked,
+                (_, kind) => kind,
+            };
+            let at = dst.partition_point(|f| f.path < moved.path);
+            dst.insert(at, moved);
+        }
+        self.move_generation += 1;
+        self.moving = Some(Moving {
+            path: file.path.clone(),
+            from,
+            from_index: index,
+            file: removed,
+            generation: self.move_generation,
+        });
+        self.work = Rc::new(work);
+    }
+
     fn toggle_file(
         &mut self,
         area: Area,
@@ -402,6 +450,10 @@ impl ChangesPanel {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.busy {
+            return;
+        }
+        self.move_file(area, &file);
         let files = vec![file];
         match area {
             Area::Unstaged => self.run("error-title-stage", false, w, cx, move |r| {
@@ -682,7 +734,7 @@ impl ChangesPanel {
             .group("file-row")
             .pl_3()
             .pr_2()
-            .h(px(26.0))
+            .h(px(FILE_ROW))
             .gap_2()
             .text_sm()
             .cursor_pointer()
@@ -696,7 +748,6 @@ impl ChangesPanel {
                 Checkbox::new(("check", index + if staged { 0 } else { 1 << 20 }))
                     .xsmall()
                     .checked(staged)
-                    .disabled(self.busy)
                     .tooltip(t(cx, if staged { "unstage-file" } else { "stage-file" }))
                     .on_click(cx.listener(move |this, _: &bool, w, cx| {
                         this.toggle_file(area, toggle_file.clone(), w, cx)
@@ -818,6 +869,70 @@ impl ChangesPanel {
             })
     }
 
+    /// The rows of one list, with the moving file growing in (when it
+    /// arrived here) or a fading copy shrinking where it left (when it left
+    /// from here).
+    fn file_rows(
+        &self,
+        area: Area,
+        files: &[FileChange],
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let animation = || Animation::new(MOVE_TIME).with_easing(gpui_kit::ease_in_out);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (i, f) in files.iter().enumerate() {
+            let row = self.file_row(area, i, f, cx);
+            match &self.moving {
+                Some(m) if m.path == f.path && m.from != area => rows.push(
+                    div()
+                        .overflow_hidden()
+                        .child(row)
+                        .with_animation(("file-in", m.generation as usize), animation(), |d, t| {
+                            d.h(px(FILE_ROW * t)).opacity(t)
+                        })
+                        .into_any_element(),
+                ),
+                _ => rows.push(row.into_any_element()),
+            }
+        }
+        if let Some(m) = self.moving.as_ref().filter(|m| m.from == area) {
+            let theme = cx.theme();
+            let color = change_color(m.file.kind, theme.is_dark());
+            let ghost = div()
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .pl_3()
+                        .pr_2()
+                        .h(px(FILE_ROW))
+                        .gap_2()
+                        .text_sm()
+                        .child(div().flex_none().w(px(14.0)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(12.0))
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(color)
+                                .child(change_letter(m.file.kind)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(m.path.rsplit('/').next().unwrap_or_default().to_string()),
+                        ),
+                )
+                .with_animation(("file-out", m.generation as usize), animation(), |d, t| {
+                    d.h(px(FILE_ROW * (1.0 - t))).opacity(1.0 - t)
+                })
+                .into_any_element();
+            rows.insert(m.from_index.min(rows.len()), ghost);
+        }
+        rows
+    }
+
     fn render_files(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (muted_fg, border) = (theme.muted_foreground, theme.border);
@@ -835,16 +950,12 @@ impl ChangesPanel {
             col = col.child(empty_note(t(cx, "changes-none-staged")));
         }
         let work = self.work.clone();
-        for (i, f) in work.staged.iter().enumerate() {
-            col = col.child(self.file_row(Area::Staged, i, f, cx));
-        }
+        col = col.children(self.file_rows(Area::Staged, &work.staged, cx));
         col = col.child(self.section_title(Area::Unstaged, self.work.unstaged.len(), cx));
         if self.work.unstaged.is_empty() {
             col = col.child(empty_note(t(cx, "changes-none-unstaged")));
         }
-        for (i, f) in work.unstaged.iter().enumerate() {
-            col = col.child(self.file_row(Area::Unstaged, i, f, cx));
-        }
+        col = col.children(self.file_rows(Area::Unstaged, &work.unstaged, cx));
         div()
             .flex_none()
             .relative()

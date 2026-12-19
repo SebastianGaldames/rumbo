@@ -6,7 +6,7 @@
 
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -154,6 +154,7 @@ impl RepoView {
     pub(super) fn label_cell(
         &self,
         row: usize,
+        commit_id: &str,
         labels: Vec<RefLabel>,
         graph: &Graph,
         cx: &mut Context<Self>,
@@ -161,7 +162,7 @@ impl RepoView {
         let theme = cx.theme();
         let dark = theme.is_dark();
         let muted_fg = theme.muted_foreground;
-        let (muted, border) = (theme.muted, theme.border);
+        let (muted, border, bg) = (theme.muted, theme.border, theme.background);
         let cell = h_flex()
             .flex_none()
             .w(px(LABEL_WIDTH))
@@ -176,7 +177,9 @@ impl RepoView {
         };
         let refs = &loaded.snap.refs;
         let color = self.label_color(&main, graph, dark, muted_fg);
-        let chip = self.label_chip(("label", row), &main, refs, color, true, cx);
+        let expanded = self.expanded_labels.contains(commit_id);
+        let toggle = (labels.len() > 1).then(|| (commit_id.to_string(), expanded));
+        let chip = self.label_chip(("label", row), &main, refs, color, true, toggle, cx);
         let rest: Vec<RefLabel> = labels[1..].to_vec();
         let more = (!rest.is_empty()).then(|| {
             let count = rest.len();
@@ -258,16 +261,59 @@ impl RepoView {
             .min_w(px(4.0))
             .h(px(1.5))
             .bg(color.opacity(0.55));
+        // The arrow inside the label shows the other labels stacked under
+        // it, each in a darker shade of its own color.
+        let stack = (expanded && labels.len() > 1).then(|| {
+            let chips: Vec<AnyElement> = labels[1..]
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let own = self.label_color(l, graph, dark, muted_fg);
+                    let deeper = hsla(own.h, own.s, own.l * 0.7, own.a);
+                    self.label_chip(
+                        ("label-extra", row * 64 + i),
+                        l,
+                        refs,
+                        deeper,
+                        false,
+                        None,
+                        cx,
+                    )
+                })
+                .collect();
+            // Drawn after the rows below, so it lies over them.
+            div().absolute().top_full().left(px(8.0)).child(
+                deferred(
+                    v_flex()
+                        .id(("label-stack", row))
+                        .occlude()
+                        .p_1()
+                        .gap_0p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(border)
+                        .bg(bg)
+                        .shadow_md()
+                        .children(chips),
+                )
+                .with_priority(1),
+            )
+        });
         (
-            cell.child(chip)
+            cell.relative()
+                .child(chip)
                 .children(more)
                 .child(line)
+                .children(stack)
                 .into_any_element(),
             Some(color.opacity(0.55)),
         )
     }
 
-    /// One label: marks, name, and (for branches) drag and drop.
+    /// One label: marks, name, and (for branches) drag and drop. `toggle`
+    /// (a commit id and whether its labels are open) puts the arrow that
+    /// shows the commit's other labels at its end.
+    #[allow(clippy::too_many_arguments)]
     fn label_chip(
         &self,
         id: impl Into<ElementId>,
@@ -275,6 +321,7 @@ impl RepoView {
         refs: &[Ref],
         color: Hsla,
         shrink: bool,
+        toggle: Option<(String, bool)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let dark = cx.theme().is_dark();
@@ -321,6 +368,35 @@ impl RepoView {
         let current = self.current_branch();
         let menu_ref = r.clone();
         let switch_name = (label.kind == LabelKind::Branch).then(|| label.name.clone());
+        let arrow = toggle.map(|(commit, open)| {
+            div()
+                .id("label-arrow")
+                .flex_none()
+                .ml(px(-2.0))
+                .mr(px(-4.0))
+                .size(px(16.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .text_color(text)
+                .hover(move |s| s.bg(text.opacity(0.2)))
+                .child(
+                    Icon::new(if open {
+                        gpui_kit::component::IconName::ChevronUp
+                    } else {
+                        gpui_kit::component::IconName::ChevronDown
+                    })
+                    .size(px(12.0)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !this.expanded_labels.remove(&commit) {
+                        this.expanded_labels.insert(commit.clone());
+                    }
+                    cx.notify();
+                }))
+        });
         let chip = chip
             .child(
                 div()
@@ -329,6 +405,7 @@ impl RepoView {
                     .text_color(text)
                     .child(label.name.clone()),
             )
+            .children(arrow)
             // No tooltip over a menu or while dragging: it would cover them.
             .when(quiet, |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))

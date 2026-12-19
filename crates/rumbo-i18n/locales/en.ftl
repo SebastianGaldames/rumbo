@@ -43,9 +43,10 @@ section-tags = Tags
 section-prs = Pull requests
 section-stash = Stash
 filter-branches = Filter branches
-show-all-branches = Show remote branches and tags
 branches-local = Local
 branches-remote = Remote
+branches-show-more = +{ $count } more
+branches-show-fewer = Show fewer
 no-tags = No tags yet.
 nothing-to-commit = Nothing to commit.
 merged = merged
@@ -188,6 +189,15 @@ branch-switch = Switch to this branch
 branch-switch-to = Switch to { $name }
 branch-switched = You are now on { $name }
 branch-switched-carry = You are now on { $name }. Your uncommitted changes came along.
+branch-switched-stash = You are now on { $name }. Your changes were saved in a stash: "Pop" brings them back.
+switch-changes-title = Switch to { $name }?
+switch-changes-body = You have { $count ->
+    [one] one uncommitted change
+   *[other] { $count } uncommitted changes
+}. Rumbo can save them in a stash first (an automatic one, which "Pop" brings back later), or bring them along to { $name }.
+switch-stash = Stash and switch
+switch-carry = Bring them along
+auto-stash-message = Automatic stash: { $from } before switching to { $to }
 branch-create-here = Create branch here…
 branch-create-from = Create branch from here…
 branch-rename = Rename…
@@ -282,6 +292,7 @@ action-merge = Merge a branch into the current one…
 action-rebase = Rebase the current branch onto…
 action-compare = Compare branches…
 action-stash = Save changes in a stash
+action-pop-stash = Pop the latest stash
 action-conflicts = Show conflicts
 
 ## Keyboard shortcuts
@@ -325,6 +336,13 @@ tag-push = Push the tag
 fetch-tip = Bring new commits and branches from the remote (changes none of yours)
 pull-tip = Bring the new commits of this branch's remote into it
 push-tip = Send your new commits on this branch to the remote
+toolbar-new-branch = New branch
+toolbar-new-branch-tip = Create a branch from the selected commit, or from the current one
+toolbar-stash = Stash
+toolbar-stash-tip = Put your uncommitted changes aside in a stash
+toolbar-pop = Pop
+toolbar-pop-tip = Apply and delete the latest stash: { $message }
+toolbar-pop-none = No stashes to bring back
 fetch-all-tip = Fetch every repository of the project
 busy-fetch = Fetching…
 busy-pull = Pulling…

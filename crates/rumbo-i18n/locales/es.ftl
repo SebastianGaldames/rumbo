@@ -43,9 +43,10 @@ section-tags = Etiquetas
 section-prs = Pull requests
 section-stash = Stash
 filter-branches = Filtrar ramas
-show-all-branches = Mostrar ramas remotas y etiquetas
 branches-local = Locales
 branches-remote = Remotas
+branches-show-more = +{ $count } más
+branches-show-fewer = Mostrar menos
 no-tags = Todavía no hay etiquetas.
 nothing-to-commit = Nada que guardar.
 merged = mezclada
@@ -197,6 +198,15 @@ branch-switch = Cambiar a esta rama
 branch-switch-to = Cambiar a { $name }
 branch-switched = Ahora estás en { $name }
 branch-switched-carry = Ahora estás en { $name }. Tus cambios sin guardar vinieron contigo.
+branch-switched-stash = Ahora estás en { $name }. Tus cambios quedaron guardados en un stash: "Pop" los trae de vuelta.
+switch-changes-title = ¿Cambiar a { $name }?
+switch-changes-body = Tienes { $count ->
+    [one] un cambio sin commit
+   *[other] { $count } cambios sin commit
+}. Rumbo puede guardarlos antes en un stash (uno automático, que "Pop" trae de vuelta después), o llevarlos contigo a { $name }.
+switch-stash = Guardar en stash y cambiar
+switch-carry = Llevarlos conmigo
+auto-stash-message = Stash automático: { $from } antes de cambiar a { $to }
 branch-create-here = Crear rama aquí…
 branch-create-from = Crear rama desde aquí…
 branch-rename = Renombrar…
@@ -291,6 +301,7 @@ action-merge = Mezclar una rama en la actual…
 action-rebase = Rebase de la actual sobre una rama…
 action-compare = Comparar ramas…
 action-stash = Guardar cambios en un stash
+action-pop-stash = Recuperar el último stash (pop)
 action-conflicts = Ver conflictos
 
 ## Atajos de teclado
@@ -334,6 +345,13 @@ tag-push = Subir la etiqueta
 fetch-tip = Traer commits y ramas nuevas del remoto (no cambia nada tuyo)
 pull-tip = Bajar a esta rama los commits nuevos de su remoto
 push-tip = Subir al remoto tus commits nuevos de esta rama
+toolbar-new-branch = Nueva rama
+toolbar-new-branch-tip = Crear una rama desde el commit elegido o, si no hay ninguno, desde el actual
+toolbar-stash = Stash
+toolbar-stash-tip = Guardar aparte tus cambios sin commit en un stash
+toolbar-pop = Pop
+toolbar-pop-tip = Aplicar y borrar el último stash: { $message }
+toolbar-pop-none = No hay stashes para recuperar
 fetch-all-tip = Traer todos los repos del proyecto
 busy-fetch = Trayendo…
 busy-pull = Bajando…
