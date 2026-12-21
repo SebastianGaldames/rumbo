@@ -609,6 +609,21 @@ impl Workspace {
         let offset = self.tabs_scroll.offset().x;
         let max = self.tabs_scroll.max_offset().x;
         let overflow = self.tabs_overflow;
+        // The new tab button follows the last tab; when the tabs do not fit
+        // it stays at the right, after the arrows.
+        let new_tab = no_drag(
+            Button::new("new-tab")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Plus)
+                .tooltip(t(cx, "new-tab"))
+                .on_click(cx.listener(|this, _, window, cx| this.show_start(window, cx))),
+        );
+        let (inside, outside) = if overflow {
+            (None, Some(new_tab))
+        } else {
+            (Some(new_tab), None)
+        };
         h_flex()
             .flex_1()
             // A width of zero: the tabs never make the bar wider than the
@@ -625,7 +640,8 @@ impl Workspace {
                     .gap_1()
                     .overflow_x_scroll()
                     .track_scroll(&self.tabs_scroll)
-                    .children(tabs),
+                    .children(tabs)
+                    .children(inside),
             )
             .when(overflow, |d| {
                 d.child(arrow(
@@ -641,14 +657,7 @@ impl Workspace {
                     offset > -max,
                 ))
             })
-            .child(no_drag(
-                Button::new("new-tab")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Plus)
-                    .tooltip(t(cx, "new-tab"))
-                    .on_click(cx.listener(|this, _, window, cx| this.show_start(window, cx))),
-            ))
+            .children(outside)
     }
 
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
