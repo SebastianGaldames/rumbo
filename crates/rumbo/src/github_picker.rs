@@ -65,6 +65,9 @@ pub struct GithubPicker {
     connection: Option<Connection>,
     /// Open on "add an account" even when one is connected.
     add_first: bool,
+    /// Only the accounts (the accounts page): no repository list, so
+    /// nothing is asked of GitHub's API.
+    manage: bool,
     token: Entity<InputState>,
     filter: Entity<InputState>,
     selected: Option<String>,
@@ -146,6 +149,7 @@ impl GithubPicker {
             phase: Phase::Checking,
             connection: None,
             add_first,
+            manage: false,
             token,
             filter,
             selected: None,
@@ -155,6 +159,13 @@ impl GithubPicker {
             _subscriptions: subscriptions,
         };
         this.check(Select::Last, cx);
+        this
+    }
+
+    /// The accounts page: every connected account, to use, add or remove.
+    pub fn manage(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(false, window, cx);
+        this.manage = true;
         this
     }
 
@@ -215,6 +226,10 @@ impl GithubPicker {
             owner: Owner::Me,
             repos: None,
         };
+        if self.manage {
+            cx.notify();
+            return;
+        }
         let a = account.clone();
         let task = cx
             .background_executor()
@@ -806,6 +821,163 @@ impl GithubPicker {
             .into_any_element()
     }
 
+    /// Every connected account in a list: the one in use is marked, the
+    /// others can be used; each can sign in again or be removed.
+    fn render_manage(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Phase::Connected {
+            account: current, ..
+        } = &self.phase
+        else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let (muted_fg, border, fg) = (theme.muted_foreground, theme.border, theme.foreground);
+        let dark = theme.is_dark();
+        let accounts = self
+            .connection
+            .as_ref()
+            .map(|c| c.accounts.clone())
+            .unwrap_or_default();
+        let rows = accounts.into_iter().enumerate().map(|(i, a)| {
+            let in_use = a.id() == current.id();
+            let (using, removing) = (a.clone(), a.clone());
+            h_flex()
+                .id(("gh-account-row", i))
+                .px_3()
+                .py_2()
+                .gap_3()
+                .when(i > 0, |d| d.border_t_1().border_color(border))
+                .child(
+                    Icon::new(IconName::CircleUser)
+                        .size_5()
+                        .text_color(if in_use { base_blue(dark) } else { muted_fg }),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(fg)
+                                        .child(a.login.clone()),
+                                )
+                                .when(in_use, |d| {
+                                    d.child(
+                                        div()
+                                            .px_1p5()
+                                            .rounded_sm()
+                                            .text_xs()
+                                            .text_color(base_blue(dark))
+                                            .bg(base_blue(dark).opacity(0.12))
+                                            .child(t(cx, "accounts-in-use")),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(via_label(&a, cx)),
+                        ),
+                )
+                .when(!in_use, |d| {
+                    d.child(
+                        Button::new(("gh-use", i))
+                            .xsmall()
+                            .outline()
+                            .label(t(cx, "accounts-use"))
+                            .tooltip(t(cx, "accounts-use-tip"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.switch_to(using.clone(), cx)
+                                }),
+                            ),
+                    )
+                })
+                .when(a.via == Via::Gh && a.active && !a.limited, |d| {
+                    d.child(
+                        Button::new(("gh-relogin", i))
+                            .xsmall()
+                            .ghost()
+                            .label(t(cx, "gh-login-again"))
+                            .tooltip(t(cx, "gh-login-again-tip"))
+                            .on_click(cx.listener(|this, _, _, cx| this.login_with_gh(cx))),
+                    )
+                })
+                .child(
+                    Button::new(("gh-remove", i))
+                        .xsmall()
+                        .ghost()
+                        .label(t(
+                            cx,
+                            if a.is_token() {
+                                "gh-disconnect"
+                            } else {
+                                "gh-remove"
+                            },
+                        ))
+                        .tooltip(t(
+                            cx,
+                            if a.is_token() {
+                                "gh-disconnect-tip"
+                            } else {
+                                "gh-remove-tip"
+                            },
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove(&removing, cx))),
+                )
+        });
+        let limited = current.limited.then(|| {
+            v_flex()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .bg(cx.theme().warning.opacity(0.12))
+                .child(div().text_xs().text_color(fg).child(t(cx, "gh-limited")))
+                .child(
+                    h_flex().child(
+                        Button::new("gh-relogin-limited")
+                            .small()
+                            .primary()
+                            .label(t(cx, "gh-login"))
+                            .on_click(cx.listener(|this, _, _, cx| this.login_with_gh(cx))),
+                    ),
+                )
+        });
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted_fg)
+                    .child(t(cx, "accounts-why")),
+            )
+            .child(
+                v_flex()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(border)
+                    .children(rows),
+            )
+            .children(limited)
+            .child(
+                h_flex().child(
+                    Button::new("gh-add")
+                        .small()
+                        .outline()
+                        .icon(IconName::Plus)
+                        .label(t(cx, "gh-add-account"))
+                        .on_click(cx.listener(|this, _, _, cx| this.show_add(cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
     fn render_connected(&self, cx: &mut Context<Self>) -> AnyElement {
         let Phase::Connected {
             account,
@@ -1028,6 +1200,7 @@ impl Render for GithubPicker {
                 let code = code.lock().ok().and_then(|c| c.clone());
                 self.render_waiting(code, url.clone(), cx)
             }
+            Phase::Connected { .. } if self.manage => self.render_manage(cx),
             Phase::Connected { .. } => self.render_connected(cx),
         };
         v_flex()

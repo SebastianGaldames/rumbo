@@ -535,6 +535,48 @@ impl ChangesPanel {
         });
     }
 
+    /// The changes not staged that can be discarded (not the conflicted ones,
+    /// which are resolved in the conflicts panel).
+    fn discardable(&self) -> Vec<FileChange> {
+        self.work
+            .unstaged
+            .iter()
+            .filter(|f| f.kind != ChangeKind::Conflicted)
+            .cloned()
+            .collect()
+    }
+
+    /// Discards every change not staged, after asking. Staged changes stay.
+    fn discard_all(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let files = self.discardable();
+        if files.is_empty() || self.busy {
+            return;
+        }
+        let body = ta(
+            cx,
+            "confirm-discard-all-body",
+            [("count", files.len().into())],
+        );
+        let this = cx.entity().downgrade();
+        confirm(
+            w,
+            t(cx, "confirm-discard-all-title"),
+            body,
+            t(cx, "discard"),
+            true,
+            cx,
+            move |w, cx| {
+                let files = files.clone();
+                this.update(cx, |this, cx| {
+                    this.run("error-title-discard", false, w, cx, move |r| {
+                        write::discard(&r, &files)
+                    })
+                })
+                .ok();
+            },
+        );
+    }
+
     fn discard_hunk(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         let PatchState::Ready { patch, .. } = &self.patch else {
             return;
@@ -853,6 +895,20 @@ impl ChangesPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(muted_fg)
                     .child(format!("{} · {count}", t(cx, title).to_uppercase())),
+            )
+            .when(
+                area == Area::Unstaged && !self.discardable().is_empty(),
+                |d| {
+                    d.child(
+                        Button::new("discard-all")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(crate::icons::DISCARD_ALL))
+                            .tooltip(t(cx, "discard-all"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, w, cx| this.discard_all(w, cx))),
+                    )
+                },
             )
             .when(count > 0, |d| {
                 d.child(

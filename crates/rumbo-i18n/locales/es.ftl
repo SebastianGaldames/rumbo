@@ -3,11 +3,7 @@
 ## Barra superior
 open-folder = Abrir carpeta
 opening = Abriendo…
-theme-system = Tema: sistema
-theme-light = Tema: claro
-theme-dark = Tema: oscuro
 # Botón que cambia al otro idioma, escrito en ese idioma.
-switch-language = English
 no-project = Sin carpeta
 switch-project = Cambiar de proyecto
 project-summary = Resumen
@@ -158,6 +154,12 @@ discard = Descartar
 discard-file = Descartar los cambios del archivo
 discard-new-file = Borrar el archivo nuevo
 discard-hunk = Descartar este bloque
+discard-all = Descartar todos los cambios sin preparar
+confirm-discard-all-title = ¿Descartar todos los cambios sin preparar?
+confirm-discard-all-body = { $count ->
+    [one] 1 archivo vuelve a como estaba (si es nuevo, se borra).
+   *[other] { $count } archivos vuelven a como estaban (los nuevos se borran).
+} Los cambios preparados se mantienen. Esto no se puede deshacer.
 discard-only-unstaged = Solo se descartan cambios sin preparar. Quita el archivo de preparados primero.
 confirm-discard-file-title = ¿Descartar los cambios de { $file }?
 confirm-discard-file-body = Los cambios sin preparar de este archivo se pierden y no se pueden recuperar.
@@ -781,3 +783,19 @@ gh-remove = Quitar
 gh-remove-tip = Esta cuenta es de GitHub CLI (gh)
 gh-remove-gh = Esta cuenta es de GitHub CLI (gh), así que se quita allí: ejecuta "gh auth logout --hostname github.com --user { $login }" en una terminal.
 gh-disconnect-tip = Olvidar el token de esta cuenta (solo esta; las demás siguen)
+
+## Menú de Rumbo y configuración
+menu-settings = Configuración
+menu-accounts = Cuentas
+settings-title = Configuración
+settings-theme = Tema
+settings-theme-system = Sistema
+settings-theme-light = Claro
+settings-theme-dark = Oscuro
+settings-language = Idioma
+app-page-tip = Cuentas, configuración y acerca de Rumbo
+app-page-back-tip = Volver a tus repositorios (Esc)
+accounts-why = Las cuentas de GitHub que Rumbo puede usar para listar tus repositorios y mostrar las fotos de los autores.
+accounts-in-use = En uso
+accounts-use = Usar
+accounts-use-tip = Usar esta cuenta para listar repositorios y mostrar las fotos de los autores

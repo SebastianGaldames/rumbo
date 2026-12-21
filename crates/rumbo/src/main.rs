@@ -2,6 +2,7 @@
 
 mod about;
 mod actions;
+mod app_page;
 mod changes;
 mod compare;
 mod conflicts;
@@ -19,6 +20,7 @@ mod pr_panel;
 mod pr_text;
 mod repo_new;
 mod repo_view;
+mod settings_view;
 mod shortcuts;
 mod start;
 mod state;

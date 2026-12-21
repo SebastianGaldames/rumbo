@@ -14,13 +14,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use rumbo_config::{Project, ThemeChoice};
-use rumbo_i18n::I18n;
+use rumbo_i18n::{I18n, Lang};
 
 use crate::actions::*;
+use crate::app_page::{AppPage, AppPageEvent, Section};
 use crate::repo_new::Kind;
 use crate::repo_view::RepoView;
 use crate::start::{StartEvent, StartView};
-use crate::state::{Strings, i18n, now, settings, t, update_settings};
+use crate::state::{Strings, now, settings, t, update_settings};
 use crate::summary::{OpenRepo, SummaryView};
 use crate::theme::base_blue;
 
@@ -73,6 +74,8 @@ pub struct Workspace {
     tabs_scroll: ScrollHandle,
     /// The tabs did not fit on the last frame (the arrows show).
     tabs_overflow: bool,
+    /// The app page (accounts, settings, about) over the tabs' content.
+    app_page: Option<(Entity<AppPage>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -117,6 +120,7 @@ impl Workspace {
             start,
             tabs_scroll: ScrollHandle::new(),
             tabs_overflow: false,
+            app_page: None,
             _subscriptions: vec![appearance, start_events],
         };
         window.focus(&this.focus, cx);
@@ -131,6 +135,51 @@ impl Workspace {
             s.notice = notice;
             cx.notify();
         });
+    }
+
+    /// Opens the app page on `section`, or shows that section if it is open.
+    pub fn open_app_page(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((page, _)) = &self.app_page {
+            page.update(cx, |p, cx| {
+                p.show(section, window, cx);
+                p.focus(window, cx);
+            });
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        let page = cx.new(|cx| AppPage::new(section, weak, window, cx));
+        let sub = cx.subscribe_in(&page, window, |this, _, e, window, cx| match e {
+            AppPageEvent::Close => this.close_app_page(window, cx),
+            AppPageEvent::OpenFolder => this.pick_folder(window, cx),
+        });
+        page.update(cx, |p, cx| p.focus(window, cx));
+        self.app_page = Some((page, sub));
+        cx.notify();
+    }
+
+    /// Closes the app page and goes back to the tab that was showing.
+    fn close_app_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_page.take().is_none() {
+            return;
+        }
+        match self.groups.get(self.active).map(|g| g.active) {
+            Some(t) => {
+                let g = self.active;
+                self.activate(g, t, window, cx);
+            }
+            None => {
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn toggle_app_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_page.is_some() {
+            self.close_app_page(window, cx);
+        } else {
+            self.open_app_page(Section::Accounts, window, cx);
+        }
     }
 
     fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -153,6 +202,7 @@ impl Workspace {
 
     /// Opens a repository, or a folder of repositories as a project.
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.app_page = None;
         let path = std::path::absolute(&path).unwrap_or(path);
         if let Ok(repo) = rumbo_core::read::open(&path) {
             let root = rumbo_core::read::root(&repo);
@@ -301,6 +351,8 @@ impl Workspace {
         if t >= group.tabs.len() {
             return;
         }
+        // Choosing a tab leaves the app page.
+        self.app_page = None;
         self.active = g;
         group.active = t;
         // The summary is not in the row of tabs (the project button shows
@@ -330,6 +382,8 @@ impl Workspace {
 
     fn show_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.groups.is_empty() {
+            self.app_page = None;
+            cx.notify();
             window.focus(&self.focus, cx);
             return;
         }
@@ -498,16 +552,19 @@ impl Workspace {
         group.tabs.get(group.active).cloned()
     }
 
-    fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.theme = self.theme.next();
-        apply_theme(self.theme, window, cx);
-        let theme = self.theme;
+    /// The chosen theme (system, light or dark).
+    pub fn theme(&self) -> ThemeChoice {
+        self.theme
+    }
+
+    pub fn set_theme(&mut self, theme: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme = theme;
+        apply_theme(theme, window, cx);
         update_settings(cx, |s| s.theme = theme);
         cx.notify();
     }
 
-    fn toggle_language(&mut self, cx: &mut Context<Self>) {
-        let lang = i18n(cx).lang().other();
+    pub fn set_language(&mut self, lang: Lang, cx: &mut Context<Self>) {
         cx.set_global(Strings(Rc::new(I18n::new(lang))));
         update_settings(cx, |s| s.language = Some(lang.code().to_string()));
         cx.refresh_windows();
@@ -761,19 +818,19 @@ impl Workspace {
                 )
         });
 
-        let theme_icon = match self.theme {
-            ThemeChoice::System => IconName::Palette,
-            ThemeChoice::Light => IconName::Sun,
-            ThemeChoice::Dark => IconName::Moon,
-        };
-        let theme_label = t(
-            cx,
-            match self.theme {
-                ThemeChoice::System => "theme-system",
-                ThemeChoice::Light => "theme-light",
-                ThemeChoice::Dark => "theme-dark",
-            },
-        );
+        // The Rumbo button opens the app page (accounts, settings, about).
+        let app_button = Button::new("app-page")
+            .ghost()
+            .small()
+            .selected(self.app_page.is_some())
+            .tooltip(t(cx, "app-page-tip"))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(img(crate::icons::APP_ICON_SMALL).size(px(18.0)).flex_none())
+                    .child(div().text_sm().font_weight(FontWeight::BOLD).child("Rumbo")),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_app_page(window, cx)));
 
         let row = h_flex()
             .flex_1()
@@ -781,49 +838,14 @@ impl Workspace {
             .h_full()
             .pr_2()
             .gap_1()
-            .child(
-                keep_clicks(h_flex().id("about"))
-                    .flex_none()
-                    .pl_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .on_click(|_, window, cx| crate::about::open(window, cx))
-                    .pr_1()
-                    .gap_1p5()
-                    .child(img(crate::icons::APP_ICON_SMALL).size(px(18.0)).flex_none())
-                    .child(div().text_sm().font_weight(FontWeight::BOLD).child("Rumbo")),
-            )
+            .child(no_drag(app_button))
             .when(!self.groups.is_empty(), |d| {
                 d.child(div().w(px(1.0)).h(px(18.0)).bg(border))
                     .children(summary_button.map(no_drag))
                     .child(no_drag(selector))
                     .child(div().w(px(1.0)).h(px(18.0)).bg(border))
             })
-            .child(self.render_tabs(cx))
-            .child(no_drag(
-                Button::new("theme")
-                    .ghost()
-                    .small()
-                    .icon(theme_icon)
-                    .tooltip(theme_label)
-                    .on_click(cx.listener(|this, _, window, cx| this.cycle_theme(window, cx))),
-            ))
-            .child(no_drag(
-                Button::new("lang")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Globe)
-                    .label(t(cx, "switch-language"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_language(cx))),
-            ))
-            .child(no_drag(
-                Button::new("open")
-                    .ghost()
-                    .small()
-                    .icon(IconName::FolderOpen)
-                    .tooltip(t(cx, "open-folder"))
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
-            ));
+            .child(self.render_tabs(cx));
 
         // The window's own title bar: drag to move, double click to maximize,
         // and the minimize, maximize and close buttons in the app's colors.
@@ -849,10 +871,11 @@ impl Render for Workspace {
         });
         let theme = cx.theme();
         let (bg, fg) = (theme.background, theme.foreground);
-        let body: AnyElement = match self.active_tab() {
-            None | Some(Tab::Start) => self.start.clone().into_any_element(),
-            Some(Tab::Summary(s)) => s.into_any_element(),
-            Some(Tab::Repo(r)) => r.into_any_element(),
+        let body: AnyElement = match (&self.app_page, self.active_tab()) {
+            (Some((page, _)), _) => page.clone().into_any_element(),
+            (None, None | Some(Tab::Start)) => self.start.clone().into_any_element(),
+            (None, Some(Tab::Summary(s))) => s.into_any_element(),
+            (None, Some(Tab::Repo(r))) => r.into_any_element(),
         };
         v_flex()
             .key_context("Workspace")
@@ -866,13 +889,15 @@ impl Render for Workspace {
                 cx.listener(|this, _: &AddGithubAccount, w, cx| this.github_accounts(true, w, cx)),
             )
             .on_action(cx.listener(|this, _: &ManageGithubAccounts, w, cx| {
-                this.github_accounts(false, w, cx)
+                this.open_app_page(Section::Accounts, w, cx)
             }))
             .on_action(cx.listener(Self::on_new_tab))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_reload))
             .on_action(cx.listener(|_, _: &ShowShortcuts, w, cx| crate::shortcuts::open(w, cx)))
-            .on_action(cx.listener(|_, _: &ShowAbout, w, cx| crate::about::open(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowAbout, w, cx| this.open_app_page(Section::About, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.step_tab(-1, w, cx)))
             .on_action(cx.listener(|this, _: &Tab1, w, cx| this.goto_tab(1, w, cx)))

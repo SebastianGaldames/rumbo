@@ -15,57 +15,47 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// Made by `cargo about` (see `about.toml`); installers regenerate it.
 const NOTICES: &str = include_str!("../../../assets/licenses/THIRD-PARTY-NOTICES.txt");
 
-pub fn open(window: &mut Window, cx: &mut App) {
-    let title = t(cx, "about-title");
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let muted_fg = cx.theme().muted_foreground;
-        dialog
-            .w(px(440.0))
-            .title(SharedString::from(title.clone()))
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_2()
-                    .pb_2()
-                    .child(img(crate::icons::APP_ICON_LARGE).size(px(64.0)))
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).child("Rumbo"))
-                    .child(div().text_sm().text_color(muted_fg).child(ta(
-                        cx,
-                        "about-version",
-                        [("version", VERSION.into())],
-                    )))
-                    .child(div().text_sm().text_center().child(t(cx, "start-tagline")))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child(t(cx, "about-license")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .pt_2()
-                            .child(
-                                Button::new("about-code")
-                                    .small()
-                                    .outline()
-                                    .label(t(cx, "about-code"))
-                                    .tooltip(REPOSITORY)
-                                    .on_click(|_, _, cx| cx.open_url(REPOSITORY)),
-                            )
-                            .child(
-                                Button::new("about-notices")
-                                    .small()
-                                    .outline()
-                                    .label(t(cx, "about-notices"))
-                                    .on_click(|_, window, cx| {
-                                        window.close_dialog(cx);
-                                        open_notices(window, cx);
-                                    }),
-                            ),
-                    ),
-            )
-    });
+/// Rumbo's name, version, license and links, for the app page.
+pub fn body(cx: &App) -> impl IntoElement + use<> {
+    let muted_fg = cx.theme().muted_foreground;
+    v_flex()
+        .items_center()
+        .gap_2()
+        .pb_2()
+        .child(img(crate::icons::APP_ICON_LARGE).size(px(64.0)))
+        .child(div().text_xl().font_weight(FontWeight::BOLD).child("Rumbo"))
+        .child(div().text_sm().text_color(muted_fg).child(ta(
+            cx,
+            "about-version",
+            [("version", VERSION.into())],
+        )))
+        .child(div().text_sm().text_center().child(t(cx, "start-tagline")))
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted_fg)
+                .child(t(cx, "about-license")),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .pt_2()
+                .child(
+                    Button::new("about-code")
+                        .small()
+                        .outline()
+                        .label(t(cx, "about-code"))
+                        .tooltip(REPOSITORY)
+                        .on_click(|_, _, cx| cx.open_url(REPOSITORY)),
+                )
+                .child(
+                    Button::new("about-notices")
+                        .small()
+                        .outline()
+                        .label(t(cx, "about-notices"))
+                        .on_click(|_, window, cx| open_notices(window, cx)),
+                ),
+        )
 }
 
 /// The third-party license texts, in a scrolling list (they are long).

@@ -3,11 +3,7 @@
 ## Top bar
 open-folder = Open folder
 opening = Opening…
-theme-system = Theme: system
-theme-light = Theme: light
-theme-dark = Theme: dark
 # Label of the button that switches to the other language, in that language.
-switch-language = Español
 no-project = No folder
 switch-project = Switch project
 project-summary = Summary
@@ -149,6 +145,12 @@ discard = Discard
 discard-file = Discard the file's changes
 discard-new-file = Delete the new file
 discard-hunk = Discard this block
+discard-all = Discard all changes not staged
+confirm-discard-all-title = Discard all changes not staged?
+confirm-discard-all-body = { $count ->
+    [one] 1 file goes back to how it was (a new file is deleted).
+   *[other] { $count } files go back to how they were (new files are deleted).
+} Staged changes are kept. This cannot be undone.
 discard-only-unstaged = Only changes that are not staged can be discarded. Unstage the file first.
 confirm-discard-file-title = Discard the changes to { $file }?
 confirm-discard-file-body = The changes not staged in this file are lost and cannot be recovered.
@@ -772,3 +774,19 @@ gh-remove = Remove
 gh-remove-tip = This account belongs to GitHub CLI (gh)
 gh-remove-gh = This account belongs to GitHub CLI (gh), so it is removed there: run "gh auth logout --hostname github.com --user { $login }" in a terminal.
 gh-disconnect-tip = Forget this account's token (only this account; the others stay)
+
+## Rumbo menu and settings
+menu-settings = Settings
+menu-accounts = Accounts
+settings-title = Settings
+settings-theme = Theme
+settings-theme-system = System
+settings-theme-light = Light
+settings-theme-dark = Dark
+settings-language = Language
+app-page-tip = Accounts, settings and about Rumbo
+app-page-back-tip = Back to your repositories (Esc)
+accounts-why = The GitHub accounts Rumbo can use to list your repositories and show the authors' pictures.
+accounts-in-use = In use
+accounts-use = Use
+accounts-use-tip = Use this account to list repositories and show the authors' pictures

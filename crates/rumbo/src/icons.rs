@@ -26,7 +26,8 @@ icon_assets!(
         Lock,
         GitBranchPlus,
         Archive,
-        ArchiveRestore
+        ArchiveRestore,
+        Trash
     ]
 );
 
@@ -94,3 +95,4 @@ pub const PRIVATE: IconName = IconName::Lock;
 pub const NEW_BRANCH: IconName = IconName::GitBranchPlus;
 pub const STASH: IconName = IconName::Archive;
 pub const POP: IconName = IconName::ArchiveRestore;
+pub const DISCARD_ALL: IconName = IconName::Trash;

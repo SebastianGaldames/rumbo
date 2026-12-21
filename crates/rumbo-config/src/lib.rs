@@ -22,17 +22,6 @@ pub enum ThemeChoice {
     Dark,
 }
 
-impl ThemeChoice {
-    /// System -> light -> dark -> system.
-    pub fn next(self) -> Self {
-        match self {
-            ThemeChoice::System => ThemeChoice::Light,
-            ThemeChoice::Light => ThemeChoice::Dark,
-            ThemeChoice::Dark => ThemeChoice::System,
-        }
-    }
-}
-
 /// A group of repositories that belong together, e.g. `api`, `web` and
 /// `mobile` of one product.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,12 +298,6 @@ mod tests {
         assert_eq!(Settings::load_from(&path), s);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(Settings::load_from(&path), Settings::default());
-    }
-
-    #[test]
-    fn theme_cycles() {
-        let t = ThemeChoice::System;
-        assert_eq!(t.next().next().next(), t);
     }
 
     #[test]
