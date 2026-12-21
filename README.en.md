@@ -2,9 +2,9 @@
 
 A lightweight, open-source desktop client for Git™ that makes branches and changes easy to see. No AI, no accounts, no telemetry: open a repository and work.
 
-*Un cliente de escritorio para Git, liviano y de código abierto, que hace fácil ver las ramas y los cambios.*
+[Leer en español](README.md)
 
-> Status: early prototype. It opens repositories and folders of repositories (projects), draws the branch graph and shows commits and word-level diffs; it stages files or single blocks, commits and amends, and creates, switches, renames and deletes branches and tags, with a command palette (Ctrl/Cmd+K); it fetches, pulls and pushes through your own git setup (fetch every repository of a project at once), merges and rebases, resolves conflicts block by block (mine, theirs or both), keeps stashes, compares two branches and shows a file's history; it lists, shows, checks out and creates GitHub pull requests and GitLab merge requests through your installed `gh` or `glab` (Rumbo never sees your tokens). Branch names sit in their own column next to the graph, marked as on this computer, on the remote or both; drag a branch onto another to merge, rebase or compare (always after asking), or onto the pull requests section to open one. Diffs can be enlarged, show the whole file, and uncommitted files can be edited and saved right there (line endings kept). Nothing to install yet.
+> Status: first version (0.1). It opens repositories and folders of repositories (projects), draws the branch graph and shows commits and word-level diffs; it stages files or single blocks, commits and amends, and creates, switches, renames and deletes branches and tags, with a command palette (Ctrl/Cmd+K); it fetches, pulls and pushes through your own git setup (fetch every repository of a project at once), merges and rebases, resolves conflicts block by block (mine, theirs or both), keeps stashes, compares two branches and shows a file's history; it lists, shows, checks out and creates GitHub pull requests and GitLab merge requests through your installed `gh` or `glab` (Rumbo never sees your tokens). Branch names sit in their own column next to the graph, marked as on this computer, on the remote or both; drag a branch onto another to merge, rebase or compare (always after asking), or onto the pull requests section to open one. Diffs can be enlarged, show the whole file, and uncommitted files can be edited and saved right there (line endings kept).
 
 ![Rumbo showing the branch graph of a small repository](docs/screenshot.png)
 
@@ -40,9 +40,21 @@ Fetch, pull, push and clone always go through your own git setup, which Rumbo ne
 ## Build from source
 You need [Rust](https://rustup.rs) (latest stable) and Git. On Linux, also the libraries listed in [the CI workflow](.github/workflows/ci.yml).
 
+Run it straight from the source (the first build takes a few minutes):
+
 ```sh
 cargo run -p rumbo -- <path-to-repo-or-folder>
 ```
+
+For example, `cargo run -p rumbo -- .` opens Rumbo's own repository. Without a path it opens the start screen, with your recent repositories and projects.
+
+To build an optimized executable instead:
+
+```sh
+cargo build --release -p rumbo
+```
+
+It ends up in `target/release/rumbo` (`rumbo.exe` on Windows), and you can run it the same way: `target/release/rumbo <path>`.
 
 A folder that is not a repository opens as a project: Rumbo finds the repositories inside it (up to two levels deep) and shows one tab per repository plus a summary.
 
