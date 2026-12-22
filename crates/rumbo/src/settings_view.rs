@@ -1,65 +1,339 @@
-//! Settings: the theme and the language, shown in the app page.
+//! Settings, shown in the app page: the theme and the language
+//! ([`SettingsView`]), and how branches made from a task are named
+//! ([`TaskSettings`], in the section of each connected task tool).
 
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rumbo_config::ThemeChoice;
+use rumbo_core::tasks::{self, DEFAULT_BRANCH_FORMAT};
 use rumbo_i18n::Lang;
 
-use crate::state::{i18n, t};
+use crate::state::{i18n, settings, t, ta, update_settings};
+use crate::theme::base_blue;
 use crate::workspace::Workspace;
 
-pub fn body(workspace: &WeakEntity<Workspace>, cx: &App) -> impl IntoElement + use<> {
-    {
-        let muted_fg = cx.theme().muted_foreground;
-        let current = workspace
+/// The ready-made branch name formats, in the order shown; the default
+/// first. Anything else is "custom".
+const PRESETS: [(&str, &str); 3] = [
+    (DEFAULT_BRANCH_FORMAT, "settings-branch-key-title"),
+    ("feature/{key}-{title}", "settings-branch-feature"),
+    ("{key}", "settings-branch-key"),
+];
+
+pub struct SettingsView {
+    workspace: WeakEntity<Workspace>,
+}
+
+impl SettingsView {
+    pub fn new(workspace: WeakEntity<Workspace>) -> Self {
+        Self { workspace }
+    }
+}
+
+/// How branches made from a task are named: a preset, or the person's own.
+pub struct TaskSettings {
+    /// A format of the person's own, used when `custom` is chosen.
+    format: Entity<InputState>,
+    custom: bool,
+    _subscription: Subscription,
+}
+
+/// Saves a branch name format; Rumbo's default is kept as "none".
+fn save_format(value: &str, cx: &mut App) {
+    let value = value.trim().to_string();
+    update_settings(cx, |s| {
+        s.branch_format = (!value.is_empty() && value != DEFAULT_BRANCH_FORMAT).then_some(value)
+    });
+}
+
+impl TaskSettings {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let current = settings(cx).branch_format.clone().unwrap_or_default();
+        let custom = !current.is_empty() && !PRESETS.iter().any(|(f, _)| *f == current);
+        let format = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("feature/{key}/{title}")
+                .default_value(if custom { current } else { String::new() })
+        });
+        // A custom format is saved as it is typed.
+        let sub = cx.subscribe(&format, |this: &mut Self, input, e: &InputEvent, cx| {
+            if let InputEvent::Change = e {
+                if this.custom {
+                    save_format(&input.read(cx).value(), cx);
+                }
+                cx.notify();
+            }
+        });
+        Self {
+            format,
+            custom,
+            _subscription: sub,
+        }
+    }
+
+    /// The chosen format: a preset's index, or `PRESETS.len()` for custom.
+    fn chosen(&self, cx: &App) -> usize {
+        if self.custom {
+            return PRESETS.len();
+        }
+        let current = settings(cx)
+            .branch_format
+            .as_deref()
+            .unwrap_or(DEFAULT_BRANCH_FORMAT);
+        PRESETS
+            .iter()
+            .position(|(f, _)| *f == current)
+            .unwrap_or(PRESETS.len())
+    }
+
+    fn choose_format(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match PRESETS.get(i) {
+            Some((format, _)) => {
+                self.custom = false;
+                save_format(format, cx);
+            }
+            None => {
+                self.custom = true;
+                let typed = self.format.read(cx).value().to_string();
+                if !typed.trim().is_empty() {
+                    save_format(&typed, cx);
+                }
+                self.format.update(cx, |s, cx| s.focus(window, cx));
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted_fg, border, fg, card) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.foreground,
+            theme.sidebar,
+        );
+        let current = self
+            .workspace
             .upgrade()
             .map_or(ThemeChoice::System, |w| w.read(cx).theme());
         let lang = i18n(cx).lang();
 
-        let themes = [
-            (ThemeChoice::System, "settings-theme-system"),
-            (ThemeChoice::Light, "settings-theme-light"),
-            (ThemeChoice::Dark, "settings-theme-dark"),
-        ]
-        .map(|(choice, label)| {
-            let workspace = workspace.clone();
-            Button::new(label)
-                .small()
-                .outline()
-                .label(t(cx, label))
-                .selected(choice == current)
-                .on_click(move |_, window, cx| {
+        let group = || {
+            v_flex()
+                .rounded_lg()
+                .border_1()
+                .border_color(border)
+                .bg(card)
+                .overflow_hidden()
+        };
+        // A setting: what it is on the left, its control on the right.
+        let row = |first: bool, title: String, about: String, control: AnyElement| {
+            h_flex()
+                .px_4()
+                .py_3()
+                .gap_4()
+                .justify_between()
+                .when(!first, |d| d.border_t_1().border_color(border))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .child(title),
+                        )
+                        .child(div().text_xs().text_color(muted_fg).child(about)),
+                )
+                .child(div().flex_none().child(control))
+        };
+
+        let workspace = self.workspace.clone();
+        let choices = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
+        let theme_bar = TabBar::new("settings-theme")
+            .segmented()
+            .small()
+            .selected_index(choices.iter().position(|c| *c == current).unwrap_or(0))
+            .on_click(move |ix: &usize, window, cx| {
+                if let Some(choice) = choices.get(*ix).copied() {
                     workspace
                         .update(cx, |w, cx| w.set_theme(choice, window, cx))
                         .ok();
-                })
-        });
+                }
+            })
+            .child(
+                Tab::new()
+                    .prefix(
+                        div()
+                            .pl_2()
+                            .child(Icon::new(crate::icons::SYSTEM_THEME).xsmall()),
+                    )
+                    .label(t(cx, "settings-theme-system")),
+            )
+            .child(
+                Tab::new()
+                    .prefix(div().pl_2().child(Icon::new(IconName::Sun).xsmall()))
+                    .label(t(cx, "settings-theme-light")),
+            )
+            .child(
+                Tab::new()
+                    .prefix(div().pl_2().child(Icon::new(IconName::Moon).xsmall()))
+                    .label(t(cx, "settings-theme-dark")),
+            );
+        let workspace = self.workspace.clone();
         // Each language is named in its own words.
-        let langs = Lang::ALL.map(|l| {
-            let workspace = workspace.clone();
-            Button::new(l.code())
-                .small()
-                .outline()
-                .label(match l {
+        let lang_bar = TabBar::new("settings-language")
+            .segmented()
+            .small()
+            .selected_index(Lang::ALL.iter().position(|l| *l == lang).unwrap_or(0))
+            .on_click(move |ix: &usize, _, cx| {
+                if let Some(l) = Lang::ALL.get(*ix).copied() {
+                    workspace.update(cx, |w, cx| w.set_language(l, cx)).ok();
+                }
+            })
+            .children(Lang::ALL.map(|l| {
+                Tab::new().label(match l {
                     Lang::Es => "Español",
                     Lang::En => "English",
                 })
-                .selected(l == lang)
-                .on_click(move |_, _, cx| {
-                    workspace.update(cx, |w, cx| w.set_language(l, cx)).ok();
-                })
-        });
-        let row = |label: String, buttons: Vec<Button>| {
-            v_flex()
-                .gap_1p5()
-                .child(div().text_sm().text_color(muted_fg).child(label))
-                .child(h_flex().gap_2().children(buttons))
-        };
+            }));
+        group()
+            .child(row(
+                true,
+                t(cx, "settings-theme"),
+                t(cx, "settings-theme-about"),
+                theme_bar.into_any_element(),
+            ))
+            .child(row(
+                false,
+                t(cx, "settings-language"),
+                t(cx, "settings-language-about"),
+                lang_bar.into_any_element(),
+            ))
+    }
+}
 
-        v_flex()
-            .gap_5()
-            .child(row(t(cx, "settings-theme"), themes.into()))
-            .child(row(t(cx, "settings-language"), langs.into()))
+impl Render for TaskSettings {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted_fg, border, fg, card, hover) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.foreground,
+            theme.sidebar,
+            theme.list_hover,
+        );
+        let accent = base_blue(theme.is_dark());
+        let mono = theme.mono_font_family.clone();
+        let group = || {
+            v_flex()
+                .rounded_lg()
+                .border_1()
+                .border_color(border)
+                .bg(card)
+                .overflow_hidden()
+        };
+        {
+            let chosen = self.chosen(cx);
+            let sample = t(cx, "settings-branch-example-title");
+            let option = |i: usize, label: String, example: Option<String>| {
+                let on = i == chosen;
+                h_flex()
+                    .id(("branch-format", i))
+                    .px_4()
+                    .py_2p5()
+                    .gap_3()
+                    .cursor_pointer()
+                    .when(i > 0, |d| d.border_t_1().border_color(border))
+                    .hover(move |s| s.bg(hover))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.choose_format(i, window, cx)),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .size(px(16.0))
+                            .justify_center()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(if on { accent } else { border })
+                            .when(on, |d| {
+                                d.child(div().size(px(8.0)).rounded_full().bg(accent))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w(px(170.0))
+                            .flex_none()
+                            .text_sm()
+                            .text_color(fg)
+                            .child(label),
+                    )
+                    .children(example.map(|e| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .text_color(muted_fg)
+                            .child(e)
+                    }))
+            };
+            let mut list = group();
+            for (i, (format, label)) in PRESETS.iter().enumerate() {
+                list = list.child(option(
+                    i,
+                    t(cx, label),
+                    Some(tasks::branch_name(format, "PROJ-123", &sample)),
+                ));
+            }
+            let typed = self.format.read(cx).value().to_string();
+            let custom_example = (self.custom && !typed.trim().is_empty())
+                .then(|| tasks::branch_name(&typed, "PROJ-123", &sample));
+            list = list.child(option(
+                PRESETS.len(),
+                t(cx, "settings-branch-custom"),
+                custom_example,
+            ));
+            if self.custom {
+                list = list.child(
+                    v_flex()
+                        .px_4()
+                        .pb_3()
+                        .pl(px(44.0))
+                        .gap_1()
+                        .child(Input::new(&self.format).small())
+                        .child(div().text_xs().text_color(muted_fg).child(ta(
+                            cx,
+                            "settings-branch-format-hint",
+                            [("key", "{key}".into()), ("title", "{title}".into())],
+                        ))),
+                );
+            }
+            v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(t(cx, "settings-tasks")),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(muted_fg)
+                        .child(t(cx, "settings-tasks-about")),
+                )
+                .child(list)
+        }
     }
 }

@@ -192,7 +192,7 @@ impl Render for DiffView {
             ));
         let body = match &self.state {
             State::None => message(t(cx, "pick-file")).into_any_element(),
-            State::Loading => message(t(cx, "loading")).into_any_element(),
+            State::Loading => crate::skeletons::lines(14),
             State::Binary => message(t(cx, "diff-binary")).into_any_element(),
             State::TooLarge(n) => message(ta(
                 cx,

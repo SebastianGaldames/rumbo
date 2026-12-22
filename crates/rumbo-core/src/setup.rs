@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Error;
 use crate::sync::Progress;
-use crate::write::{check, run, run_progress};
+use crate::write::{check, run, run_progress_as};
 
 /// Why a folder cannot receive a new repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +83,7 @@ pub fn check_init_target(parent: &Path, name: &str) -> Result<(), TargetProblem>
 /// removes the folder it made, so trying again works.
 pub fn clone(
     url: &str,
+    logins: &[String],
     parent: &Path,
     name: &str,
     progress: Progress<'_>,
@@ -91,11 +92,16 @@ pub fn clone(
         return Err(Error::Git(format!("cannot clone into {name}: {problem:?}")));
     }
     // `--` so an address starting with a dash is never read as an option.
-    check(run_progress(
-        parent,
-        &["clone", "--progress", "--", url.trim(), name],
-        progress,
-    )?)?;
+    let args = ["clone", "--progress", "--", url.trim(), name];
+    // Signed in with the connected account for the repository (see
+    // `git_auth`); when git refuses it, again with the person's own login.
+    let auth = crate::git_auth::for_url(url, logins, false);
+    let mut output = run_progress_as(parent, &args, auth.as_ref(), progress)?;
+    if !output.success && auth.is_some() && !parent.join(name).exists() {
+        crate::git_auth::forget(url);
+        output = run_progress_as(parent, &args, None, progress)?;
+    }
+    check(output)?;
     Ok(parent.join(name))
 }
 
@@ -116,6 +122,13 @@ pub fn init(parent: &Path, name: &str) -> Result<PathBuf, Error> {
         run(&target, &["init", "--initial-branch=main"])?;
     }
     Ok(target)
+}
+
+/// Points a new repository's `origin` at `url` (a repository just made on
+/// GitHub, say).
+pub fn add_origin(repo: &Path, url: &str) -> Result<(), Error> {
+    run(repo, &["remote", "add", "origin", url.trim()])?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -237,7 +250,7 @@ mod tests {
         let lines = std::sync::Mutex::new(Vec::new());
         let url = source.0.to_string_lossy().into_owned();
         let name = folder_name(&url).unwrap();
-        let repo = clone(&url, dir.path(), &name, &|l| {
+        let repo = clone(&url, &[], dir.path(), &name, &|l| {
             lines.lock().unwrap().push(l.to_string())
         })
         .unwrap();
@@ -245,7 +258,7 @@ mod tests {
         let text = std::fs::read_to_string(repo.join("a.txt")).unwrap();
         assert_eq!(text.trim_end(), "hello");
         // A second clone into the same, now full, folder is refused.
-        assert!(clone(&url, dir.path(), &name, &|_| {}).is_err());
+        assert!(clone(&url, &[], dir.path(), &name, &|_| {}).is_err());
     }
 
     #[test]
@@ -253,7 +266,7 @@ mod tests {
         let dir = TempDir::new("clone-fail");
         let missing = dir.path().join("nothing-here");
         let url = missing.to_string_lossy().into_owned();
-        assert!(clone(&url, dir.path(), "copy", &|_| {}).is_err());
+        assert!(clone(&url, &[], dir.path(), "copy", &|_| {}).is_err());
         assert!(!dir.path().join("copy").exists());
     }
 }

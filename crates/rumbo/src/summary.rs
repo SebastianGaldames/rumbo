@@ -1,6 +1,7 @@
-//! Project summary: one row per repository with its plain-language status.
+//! Summary of a project, or of the repositories opened without one: a row
+//! per repository with its plain-language status.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -12,6 +13,8 @@ use gpui_kit::*;
 
 use std::collections::VecDeque;
 
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use rumbo_core::RepoSummary;
 use rumbo_core::sync::FetchOutcome;
@@ -25,6 +28,9 @@ enum RowState {
     Failed(String),
 }
 
+/// Width of the column with a row's buttons.
+const ACTIONS_WIDTH: f32 = 64.0;
+
 /// Repositories fetched at the same time, at most.
 const PARALLEL_FETCHES: usize = 4;
 
@@ -36,12 +42,21 @@ enum FetchState {
     Failed(String),
 }
 
-/// Emitted when a repository row is clicked.
-pub struct OpenRepo(pub PathBuf);
+/// What a summary asks of the window.
+pub enum SummaryEvent {
+    /// A repository row was clicked.
+    Open(PathBuf),
+    /// "Remove from the list" on a loose repository.
+    Remove(PathBuf),
+    /// "Close": the group and all its tabs.
+    Close,
+}
 
 pub struct SummaryView {
-    /// Index into the saved projects.
-    pub project: usize,
+    /// Index into the saved projects; `None` for the repositories opened
+    /// without a project (listed in `loose`).
+    pub project: Option<usize>,
+    loose: Vec<PathBuf>,
     rows: Vec<(PathBuf, RowState)>,
     /// "Fetch all" results, by row.
     fetches: Vec<Option<FetchState>>,
@@ -51,12 +66,13 @@ pub struct SummaryView {
     scroll: ScrollHandle,
 }
 
-impl EventEmitter<OpenRepo> for SummaryView {}
+impl EventEmitter<SummaryEvent> for SummaryView {}
 
 impl SummaryView {
-    pub fn new(project: usize, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: Option<usize>, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             project,
+            loose: Vec::new(),
             rows: Vec::new(),
             fetches: Vec::new(),
             queue: VecDeque::new(),
@@ -68,19 +84,54 @@ impl SummaryView {
     }
 
     pub fn name(&self, cx: &App) -> String {
-        settings(cx)
-            .projects
-            .get(self.project)
-            .map(|p| p.name.clone())
-            .unwrap_or_default()
+        match self.project {
+            Some(p) => settings(cx)
+                .projects
+                .get(p)
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
+            None => t(cx, "no-project"),
+        }
+    }
+
+    /// The repositories listed, in order.
+    pub fn repos(&self, cx: &App) -> Vec<PathBuf> {
+        match self.project {
+            Some(p) => settings(cx)
+                .projects
+                .get(p)
+                .map(|p| p.repos.clone())
+                .unwrap_or_default(),
+            None => self.loose.clone(),
+        }
+    }
+
+    /// Adds a loose repository to the end of the list.
+    pub fn add_loose(&mut self, repo: &Path, cx: &mut Context<Self>) {
+        if self.project.is_none() && !self.loose.iter().any(|r| r == repo) {
+            self.loose.push(repo.to_path_buf());
+            self.reload(cx);
+        }
+    }
+
+    /// Lists these loose repositories.
+    pub fn set_loose(&mut self, repos: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.project.is_none() && self.loose != repos {
+            self.loose = repos;
+            self.reload(cx);
+        }
+    }
+
+    /// Takes a loose repository out of the list.
+    pub fn remove_loose(&mut self, repo: &Path, cx: &mut Context<Self>) {
+        if let Some(i) = self.loose.iter().position(|r| r == repo) {
+            self.loose.remove(i);
+            self.reload(cx);
+        }
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let repos = settings(cx)
-            .projects
-            .get(self.project)
-            .map(|p| p.repos.clone())
-            .unwrap_or_default();
+        let repos = self.repos(cx);
         if self.running == 0 {
             self.fetches = repos.iter().map(|_| None).collect();
         }
@@ -151,11 +202,12 @@ impl SummaryView {
         if let Some(f) = self.fetches.get_mut(i) {
             *f = Some(FetchState::Running);
         }
+        let logins = settings(cx).github_accounts.clone();
         cx.spawn(async move |this, cx| {
             let p = path.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { rumbo_core::sync::fetch(&p, &|_| {}) })
+                .spawn(async move { rumbo_core::sync::fetch(&p, &logins, &|_| {}) })
                 .await;
             this.update(cx, |this, cx| {
                 this.running -= 1;
@@ -208,10 +260,22 @@ impl Render for SummaryView {
             theme.danger,
         );
         let name = self.name(cx);
-        let root = settings(cx)
-            .projects
-            .get(self.project)
-            .and_then(|p| p.root.clone());
+        let loose = self.project.is_none();
+        let root = self
+            .project
+            .and_then(|p| settings(cx).projects.get(p).and_then(|p| p.root.clone()));
+        let open_terminal = |id: ElementId, dir: PathBuf, tip: String| {
+            Button::new(id)
+                .small()
+                .icon(crate::icons::TERMINAL)
+                .tooltip(tip)
+                .on_click(move |_, window, cx| {
+                    if let Err(e) = crate::terminal::open(&dir) {
+                        let message = ta(cx, "terminal-failed", [("error", e.to_string().into())]);
+                        window.push_notification(Notification::error(message), cx);
+                    }
+                })
+        };
         let col = |w: f32| div().flex_none().w(px(w)).truncate();
         let header = h_flex()
             .px_4()
@@ -225,13 +289,42 @@ impl Render for SummaryView {
             .child(col(180.0).child(t(cx, "summary-branch")))
             .child(col(190.0).child(t(cx, "summary-base")))
             .child(col(170.0).child(t(cx, "summary-remote")))
-            .child(col(110.0).child(t(cx, "summary-changes")));
+            .child(col(110.0).child(t(cx, "summary-changes")))
+            .child(col(ACTIONS_WIDTH));
         let rows = self.rows.iter().enumerate().map(|(i, (path, state))| {
             let repo_name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let open = path.clone();
+            let gone = path.clone();
+            // The row's buttons keep their press from opening the repository.
+            let actions = h_flex()
+                .flex_none()
+                .w(px(ACTIONS_WIDTH))
+                .justify_end()
+                .gap_0p5()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    open_terminal(
+                        ("summary-terminal", i).into(),
+                        path.clone(),
+                        t(cx, "open-terminal-repo"),
+                    )
+                    .ghost(),
+                )
+                .when(loose, |d| {
+                    d.child(
+                        Button::new(("summary-remove", i))
+                            .small()
+                            .ghost()
+                            .icon(IconName::Close)
+                            .tooltip(t(cx, "summary-remove"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SummaryEvent::Remove(gone.clone()))
+                            })),
+                    )
+                });
             let fetch_line = match self.fetches.get(i).and_then(|f| f.as_ref()) {
                 None => None,
                 Some(FetchState::Waiting) => Some((t(cx, "fetch-row-waiting"), muted_fg, false)),
@@ -255,7 +348,7 @@ impl Render for SummaryView {
                 .border_color(border.opacity(0.6))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenRepo(open.clone()))))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SummaryEvent::Open(open.clone()))))
                 .child(
                     v_flex()
                         .flex_1()
@@ -279,10 +372,12 @@ impl Render for SummaryView {
                             )
                         }),
                 );
-            match state {
-                RowState::Loading => {
-                    row.child(col(650.0).text_color(muted_fg).child(t(cx, "reading")))
-                }
+            let row = match state {
+                RowState::Loading => row
+                    .child(col(180.0).child(crate::skeletons::bar(90.0)))
+                    .child(col(190.0).child(crate::skeletons::bar(120.0)))
+                    .child(col(170.0).child(crate::skeletons::bar(110.0)))
+                    .child(col(110.0).child(crate::skeletons::bar(24.0))),
                 RowState::Failed(e) => row.child(col(650.0).text_color(danger).child(e.clone())),
                 RowState::Ready(s) => {
                     let on_base = s.base_branch.is_some() && s.base_branch == s.current_branch;
@@ -336,7 +431,16 @@ impl Render for SummaryView {
                             .child(changes),
                     )
                 }
-            }
+            };
+            row.child(actions)
+        });
+        let empty = self.rows.is_empty().then(|| {
+            div()
+                .px_4()
+                .py_6()
+                .text_sm()
+                .text_color(muted_fg)
+                .child(t(cx, "summary-empty"))
         });
         // The title stays put; only the table's rows scroll, under its
         // header, with their own scrollbar.
@@ -357,30 +461,62 @@ impl Render for SummaryView {
                             .flex_1()
                             .child(div().text_xl().font_weight(FontWeight::BOLD).child(name))
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child(root.map(|r| display_path(&r)).unwrap_or_default()),
+                                div().text_xs().text_color(muted_fg).child(
+                                    root.as_ref().map(|r| display_path(r)).unwrap_or_default(),
+                                ),
                             ),
                     )
                     .child(
-                        Button::new("refresh-summary")
-                            .small()
-                            .ghost()
-                            .icon(IconName::RefreshCw)
-                            .tooltip(t(cx, "reload"))
-                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-                    )
-                    .child(
-                        Button::new("fetch-all")
-                            .small()
-                            .outline()
-                            .icon(IconName::RefreshCw)
-                            .label(t(cx, "fetch-all"))
-                            .tooltip(t(cx, "fetch-all-tip"))
-                            .loading(self.fetching())
-                            .disabled(self.fetching() || self.rows.is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| this.fetch_all(cx))),
+                        // The group's actions, all alike (icon and label);
+                        // closing stands apart, after a line.
+                        h_flex()
+                            .flex_none()
+                            .gap_2()
+                            .children(root.clone().map(|root| {
+                                open_terminal("summary-terminal-root".into(), root, String::new())
+                                    .outline()
+                                    .label(t(cx, "summary-terminal"))
+                                    .tooltip(t(cx, "open-terminal-folder"))
+                            }))
+                            .child(
+                                Button::new("refresh-summary")
+                                    .small()
+                                    .outline()
+                                    .icon(crate::icons::RELOAD)
+                                    .label(t(cx, "summary-reload"))
+                                    .tooltip(t(cx, "summary-reload-tip"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                            )
+                            .child(
+                                Button::new("fetch-all")
+                                    .small()
+                                    .outline()
+                                    .icon(crate::icons::FETCH)
+                                    .label(t(cx, "fetch-all"))
+                                    .tooltip(t(cx, "fetch-all-tip"))
+                                    .loading(self.fetching())
+                                    .disabled(self.fetching() || self.rows.is_empty())
+                                    .on_click(cx.listener(|this, _, _, cx| this.fetch_all(cx))),
+                            )
+                            .child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(border))
+                            .child(
+                                Button::new("close-group")
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::Close)
+                                    .label(t(cx, "summary-close"))
+                                    .tooltip(t(
+                                        cx,
+                                        if loose {
+                                            "summary-close-loose-tip"
+                                        } else {
+                                            "summary-close-tip"
+                                        },
+                                    ))
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(SummaryEvent::Close)),
+                                    ),
+                            ),
                     ),
             )
             .child(
@@ -409,7 +545,7 @@ impl Render for SummaryView {
                                     .min_h_0()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.scroll)
-                                    .child(v_flex().flex_none().children(rows)),
+                                    .child(v_flex().flex_none().children(rows).children(empty)),
                             )
                             .vertical_scrollbar(&self.scroll),
                     ),

@@ -17,7 +17,7 @@ use crate::conflicts::operation_key;
 use crate::ops::{
     Choice, FormSpec, NameForm, choose, confirm, notify_info, notify_ok, show_error, spawn_op,
 };
-use crate::state::{t, ta};
+use crate::state::{settings, t, ta};
 
 /// What to do after a push went through.
 pub(super) type AfterPush = Box<dyn FnOnce(&mut RepoView, &mut Window, &mut Context<RepoView>)>;
@@ -83,10 +83,11 @@ impl RepoView {
         }
         let progress = self.start_busy("busy-fetch", cx);
         let repo = self.path.clone();
+        let logins = settings(cx).github_accounts.clone();
         spawn_op(
             window,
             cx,
-            move || rumbo_core::sync::fetch(&repo, &Self::reporter(progress)),
+            move || rumbo_core::sync::fetch(&repo, &logins, &Self::reporter(progress)),
             |this, result, window, cx| {
                 this.end_busy(cx);
                 match result {
@@ -118,10 +119,11 @@ impl RepoView {
         }
         let progress = self.start_busy("busy-pull", cx);
         let repo = self.path.clone();
+        let logins = settings(cx).github_accounts.clone();
         spawn_op(
             window,
             cx,
-            move || rumbo_core::sync::pull(&repo, mode, &Self::reporter(progress)),
+            move || rumbo_core::sync::pull(&repo, &logins, mode, &Self::reporter(progress)),
             |this, result, window, cx| {
                 this.end_busy(cx);
                 match result {
@@ -253,14 +255,15 @@ impl RepoView {
         }
         let progress = self.start_busy("busy-push", cx);
         let repo = self.path.clone();
+        let logins = settings(cx).github_accounts.clone();
         spawn_op(
             window,
             cx,
             move || {
                 let report = Self::reporter(progress);
                 match &publish {
-                    Some(remote) => rumbo_core::sync::publish(&repo, remote, &report),
-                    None => rumbo_core::sync::push(&repo, &report),
+                    Some(remote) => rumbo_core::sync::publish(&repo, &logins, remote, &report),
+                    None => rumbo_core::sync::push(&repo, &logins, &report),
                 }
             },
             |this, result, window, cx| {
@@ -309,6 +312,7 @@ impl RepoView {
         }
         let progress = self.start_busy("busy-push", cx);
         let repo = self.path.clone();
+        let logins = settings(cx).github_accounts.clone();
         spawn_op(
             window,
             cx,
@@ -322,6 +326,7 @@ impl RepoView {
                 };
                 rumbo_core::sync::push_tags(
                     &repo,
+                    &logins,
                     &remote,
                     tag.as_deref(),
                     &Self::reporter(progress),

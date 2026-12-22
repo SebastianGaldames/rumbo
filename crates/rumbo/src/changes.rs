@@ -1045,7 +1045,7 @@ impl ChangesPanel {
         };
         let (patch, rows) = match &self.patch {
             PatchState::None => return message(t(cx, "pick-file")),
-            PatchState::Loading if !self.whole => return message(t(cx, "loading")),
+            PatchState::Loading if !self.whole => return crate::skeletons::lines(10),
             PatchState::Failed(e) => return message(e.clone()),
             PatchState::Loading => (Rc::new(rumbo_core::patch::parse(b"")), Rc::new(Vec::new())),
             PatchState::Ready { patch, rows } => (patch.clone(), rows.clone()),

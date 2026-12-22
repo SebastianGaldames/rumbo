@@ -555,7 +555,7 @@ impl RepoView {
             );
         }
         match &self.prs.status {
-            PrStatus::Idle | PrStatus::Loading => out.push(note(t(cx, "loading"), muted_fg)),
+            PrStatus::Idle | PrStatus::Loading => out.push(crate::skeletons::list(3)),
             PrStatus::Unavailable(u) => {
                 let (text, command) = unavailable_text(u, cx);
                 out.push(

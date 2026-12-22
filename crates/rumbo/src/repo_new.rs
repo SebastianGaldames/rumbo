@@ -3,13 +3,15 @@
 //! background and opens the repository when it is ready.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
@@ -18,9 +20,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use rumbo_core::account::{self, Account, AccountError, NewRepo, Owner};
 use rumbo_core::setup::{self, TargetProblem};
 
-use crate::github_picker::{GithubPicker, Picked};
+use crate::github_picker::{GithubPicker, Picked, github_connection};
 use crate::ops::explain_error;
 use crate::state::{display_path, settings, t, ta};
 use crate::theme::base_blue;
@@ -33,6 +36,33 @@ pub enum Kind {
 
 type Done = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 
+/// Creating: where on GitHub the new repository goes too.
+struct GithubTarget {
+    /// The connected accounts; `None` while looking.
+    accounts: Option<Vec<Account>>,
+    /// Organizations of each account, by account id, as they arrive.
+    orgs: HashMap<String, Vec<String>>,
+    /// The chosen account's id.
+    account: Option<String>,
+    owner: Owner,
+    private: bool,
+}
+
+impl GithubTarget {
+    fn chosen(&self) -> Option<&Account> {
+        let id = self.account.as_deref()?;
+        self.accounts.as_ref()?.iter().find(|a| a.id() == id)
+    }
+}
+
+/// Why creating failed: git, or GitHub.
+enum Failure {
+    Git(rumbo_core::Error),
+    GitHub(AccountError),
+    /// Made on GitHub, but the folder could not be made here.
+    LocalAfterGitHub(rumbo_core::Error, String),
+}
+
 pub struct NewRepoForm {
     kind: Kind,
     /// The address to clone (cloning only).
@@ -44,6 +74,11 @@ pub struct NewRepoForm {
     /// The picker opens on "add an account".
     github_add: bool,
     name: Entity<InputState>,
+    /// Creating: also make the repository on GitHub.
+    on_github: bool,
+    github: Option<GithubTarget>,
+    /// Creating on GitHub: an optional description.
+    description: Entity<InputState>,
     /// The folder the new repository goes in.
     parent: PathBuf,
     /// The name last filled in from the address; once the person types
@@ -100,6 +135,7 @@ fn open_with(
     let parent = default_parent(cx);
     let form =
         cx.new(|cx| NewRepoForm::new(kind, github_add, parent, Rc::new(on_done), window, cx));
+    let width = if kind == Kind::Clone { 760.0 } else { 560.0 };
     let (title, ok, busy_ok, cancel) = match kind {
         Kind::Clone => (
             t(cx, "clone-title"),
@@ -125,7 +161,7 @@ fn open_with(
         let form_ok = form.clone();
         let form_close = form.clone();
         alert
-            .width(px(520.0))
+            .width(px(width))
             .title(SharedString::from(title.clone()))
             .child(form.clone())
             .confirm()
@@ -163,6 +199,9 @@ impl NewRepoForm {
         });
         let name =
             cx.new(|cx| InputState::new(window, cx).placeholder(t(cx, "repo-name-placeholder")));
+        let description = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t(cx, "create-description-placeholder"))
+        });
         let mut subscriptions = vec![cx.subscribe_in(
             &name,
             window,
@@ -202,6 +241,9 @@ impl NewRepoForm {
             from_github: false,
             github_add,
             name,
+            on_github: false,
+            github: None,
+            description,
             parent,
             auto_name: String::new(),
             busy: false,
@@ -244,6 +286,56 @@ impl NewRepoForm {
             );
             self._subscriptions.push(sub);
             self.picker = Some(picker);
+        }
+        cx.notify();
+    }
+
+    /// Creating: switches between "only here" and "also on GitHub"; the
+    /// first time, looks for the connected accounts and their
+    /// organizations.
+    fn show_create_on_github(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.on_github = on;
+        self.error = None;
+        if on && self.github.is_none() {
+            self.github = Some(GithubTarget {
+                accounts: None,
+                orgs: HashMap::new(),
+                account: None,
+                owner: Owner::Me,
+                private: true,
+            });
+            let task = github_connection(cx);
+            cx.spawn(async move |this, cx| {
+                let connection = task.await;
+                this.update(cx, |this, cx| {
+                    let last = settings(cx).github_last.clone();
+                    let chosen = connection.preferred(last.as_deref()).map(Account::id);
+                    for a in &connection.accounts {
+                        let (a, id) = (a.clone(), a.id());
+                        let task = cx
+                            .background_executor()
+                            .spawn(async move { account::orgs(&a).unwrap_or_default() });
+                        cx.spawn(async move |this, cx| {
+                            let orgs = task.await;
+                            this.update(cx, |this, cx| {
+                                if let Some(g) = &mut this.github {
+                                    g.orgs.insert(id, orgs);
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    }
+                    if let Some(g) = &mut this.github {
+                        g.accounts = Some(connection.accounts);
+                        g.account = chosen;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -298,6 +390,16 @@ impl NewRepoForm {
         if self.from_github && !connected {
             return;
         }
+        // Creating on GitHub: the account and owner it goes to.
+        let on_github = match (&self.github, self.kind == Kind::Create && self.on_github) {
+            (_, false) => None,
+            (Some(g), true) => match g.chosen() {
+                Some(a) => Some((a.clone(), g.owner.clone(), g.private)),
+                None => return,
+            },
+            (None, true) => return,
+        };
+        let description = self.description.read(cx).value().trim().to_string();
         if url.as_deref() == Some("") {
             self.error = Some(t(
                 cx,
@@ -348,14 +450,34 @@ impl NewRepoForm {
 
         let parent = self.parent.clone();
         let progress = self.progress.clone();
+        let logins = settings(cx).github_accounts.clone();
         let task = cx.background_executor().spawn(async move {
-            match url {
-                Some(url) => setup::clone(&url, &parent, &name, &move |line: &str| {
-                    if let Ok(mut p) = progress.lock() {
-                        *p = line.to_string();
-                    }
-                }),
-                None => setup::init(&parent, &name),
+            match (url, on_github) {
+                (Some(url), _) => {
+                    setup::clone(&url, &logins, &parent, &name, &move |line: &str| {
+                        if let Ok(mut p) = progress.lock() {
+                            *p = line.to_string();
+                        }
+                    })
+                    .map_err(Failure::Git)
+                }
+                (None, None) => setup::init(&parent, &name).map_err(Failure::Git),
+                // GitHub first: a name already taken there leaves nothing
+                // half made here.
+                (None, Some((account, owner, private))) => {
+                    let new = NewRepo {
+                        name: name.clone(),
+                        description,
+                        private,
+                    };
+                    let made =
+                        account::create_repo(&account, &owner, &new).map_err(Failure::GitHub)?;
+                    let path = setup::init(&parent, &name)
+                        .map_err(|e| Failure::LocalAfterGitHub(e, made.full_name.clone()))?;
+                    setup::add_origin(&path, &made.clone_url)
+                        .map_err(|e| Failure::LocalAfterGitHub(e, made.full_name.clone()))?;
+                    Ok(path)
+                }
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -367,7 +489,7 @@ impl NewRepoForm {
                         window.close_dialog(cx);
                         (this.on_done.clone())(path, window, cx);
                     }
-                    Err(e) => {
+                    Err(Failure::Git(e)) => {
                         // The generic text points at `git remote -v`, which
                         // means nothing before the repository exists.
                         let not_found = rumbo_core::problem::of(&e)
@@ -380,6 +502,23 @@ impl NewRepoForm {
                         cx.notify();
                         window.refresh();
                     }
+                    Err(Failure::GitHub(e)) => {
+                        this.error = Some(crate::github_picker::explain(&e, cx));
+                        cx.notify();
+                        window.refresh();
+                    }
+                    Err(Failure::LocalAfterGitHub(e, full_name)) => {
+                        this.error = Some(ta(
+                            cx,
+                            "create-local-failed",
+                            [
+                                ("repo", full_name.into()),
+                                ("error", explain_error(&e, cx).into()),
+                            ],
+                        ));
+                        cx.notify();
+                        window.refresh();
+                    }
                 }
             })
             .ok();
@@ -388,8 +527,148 @@ impl NewRepoForm {
     }
 }
 
+impl NewRepoForm {
+    /// Creating on GitHub: whose it is (an account or one of its
+    /// organizations), private or public, and a description.
+    fn render_github_target(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted_fg = theme.muted_foreground;
+        let label = |id: &str| div().text_xs().text_color(muted_fg).child(t(cx, id));
+        let Some(g) = &self.github else {
+            return div().into_any_element();
+        };
+        let Some(accounts) = &g.accounts else {
+            return crate::skeletons::list(2);
+        };
+        if accounts.is_empty() {
+            return v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(muted_fg)
+                        .child(t(cx, "create-github-none")),
+                )
+                .child(
+                    h_flex().child(
+                        Button::new("create-connect")
+                            .small()
+                            .primary()
+                            .label(t(cx, "gh-connect"))
+                            .on_click(|_, window, cx| {
+                                window.close_dialog(cx);
+                                window.dispatch_action(
+                                    Box::new(crate::actions::ManageGithubAccounts),
+                                    cx,
+                                );
+                            }),
+                    ),
+                )
+                .into_any_element();
+        }
+        let current = g.chosen().map(|a| a.login.clone()).unwrap_or_default();
+        let owner_label = match &g.owner {
+            Owner::Org(o) => o.clone(),
+            _ => current.clone(),
+        };
+        // Every account, each followed by its organizations.
+        let mut choices: Vec<(String, Owner, String, bool)> = Vec::new();
+        for a in accounts {
+            let id = a.id();
+            let picked = g.account.as_deref() == Some(id.as_str());
+            choices.push((
+                id.clone(),
+                Owner::Me,
+                ta(
+                    cx,
+                    "create-owner-personal",
+                    [("login", a.login.clone().into())],
+                ),
+                picked && g.owner == Owner::Me,
+            ));
+            for org in g.orgs.get(&id).into_iter().flatten() {
+                let o = Owner::Org(org.clone());
+                choices.push((
+                    id.clone(),
+                    o.clone(),
+                    format!("{org}  ·  {}", a.login),
+                    picked && g.owner == o,
+                ));
+            }
+        }
+        let weak = cx.entity().downgrade();
+        let owner_menu = Button::new("create-owner")
+            .small()
+            .outline()
+            .label(owner_label)
+            .dropdown_caret(true)
+            .disabled(self.busy)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (id, owner, text, checked) in &choices {
+                    let (id, owner, weak) = (id.clone(), owner.clone(), weak.clone());
+                    menu = menu.item(PopupMenuItem::new(text.clone()).checked(*checked).on_click(
+                        move |_, _, cx| {
+                            weak.update(cx, |this, cx| {
+                                if let Some(g) = &mut this.github {
+                                    g.account = Some(id.clone());
+                                    g.owner = owner.clone();
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                        },
+                    ));
+                }
+                menu
+            });
+        let private = g.private;
+        v_flex()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(label("create-owner"))
+                            .child(h_flex().child(owner_menu)),
+                    )
+                    .child(
+                        v_flex().gap_1().child(label("create-visibility")).child(
+                            TabBar::new("create-visibility")
+                                .segmented()
+                                .small()
+                                .selected_index(if private { 0 } else { 1 })
+                                .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                    if let Some(g) = &mut this.github
+                                        && !this.busy
+                                    {
+                                        g.private = *ix == 0;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(Tab::new().label(t(cx, "create-private")))
+                                .child(Tab::new().label(t(cx, "create-public"))),
+                        ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(label("create-description"))
+                    .child(Input::new(&self.description).disabled(self.busy)),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for NewRepoForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let github_target =
+            (self.kind == Kind::Create && self.on_github).then(|| self.render_github_target(cx));
         let theme = cx.theme();
         let (muted_fg, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
         let dark = theme.is_dark();
@@ -421,6 +700,23 @@ impl Render for NewRepoForm {
                 self.picker.clone().filter(|_| self.from_github),
                 |d, picker| d.child(picker),
             )
+            .when(self.kind == Kind::Create, |d| {
+                let on = self.on_github;
+                d.child(
+                    TabBar::new("create-mode")
+                        .segmented()
+                        .small()
+                        .selected_index(if on { 1 } else { 0 })
+                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                            if !this.busy {
+                                this.show_create_on_github(*ix == 1, cx);
+                            }
+                        }))
+                        .child(Tab::new().label(t(cx, "create-only-here")))
+                        .child(Tab::new().label(t(cx, "create-on-github"))),
+                )
+                .children(github_target)
+            })
             .when_some(self.url.clone().filter(|_| !self.from_github), |d, url| {
                 d.child(
                     v_flex()

@@ -35,7 +35,7 @@ Rumbo needs [Git](https://git-scm.com/downloads) installed. The installers are n
 
 Pull requests use the account `gh` has active. When a repository belongs to another of your `gh` accounts, Rumbo offers to switch `gh` to it (after asking, since that changes `gh` everywhere).
 
-Fetch, pull, push and clone always go through your own git setup, which Rumbo never hands a token to. To use several GitHub accounts with git over HTTPS, let your credential helper tell them apart (`git config --global credential.useHttpPath true` with Git Credential Manager), or use a different SSH key per account.
+Fetch, pull, push and clone go through your own git. For a github.com repository over HTTPS, Rumbo signs git in with the right connected account, so you can work in repositories of different accounts without switching: the account named like the repository's owner, else the first one GitHub says can write to it. Its token goes to that one git run (never into your git config, credential store or command line). When no connected account fits, or GitHub refuses it, git uses your own credentials as always. SSH addresses, and HTTPS addresses with a user name in them (`https://me@github.com/...`), are left to your own setup.
 
 ## Build from source
 You need [Rust](https://rustup.rs) (latest stable) and Git. On Linux, also the libraries listed in [the CI workflow](.github/workflows/ci.yml).

@@ -68,6 +68,27 @@ pub struct CommitPaint {
     pub connector: Option<Hsla>,
     /// Who made the commit, drawn on its node (merges keep a plain ring).
     pub author: Option<Author>,
+    /// The dotted line from the uncommitted changes row down to the current
+    /// commit: its lane and color, and whether it ends at this row's node
+    /// (the current commit) or passes the whole row.
+    pub wip: Option<Wip>,
+}
+
+/// See [`CommitPaint::wip`].
+#[derive(Clone, Copy)]
+pub struct Wip {
+    pub lane: usize,
+    pub color: Hsla,
+    pub ends_here: bool,
+}
+
+/// A dotted vertical line on `x` from `from` to `to`.
+fn dotted(window: &mut Window, x: Pixels, from: Pixels, to: Pixels, color: Hsla) {
+    let mut y = from;
+    while y < to {
+        dot(window, point(x, y + px(1.5)), 3.0, color);
+        y += px(6.0);
+    }
 }
 
 /// An author's circle: initials on their own color, name on hover.
@@ -95,6 +116,7 @@ pub fn commit_cell(
         merge,
         connector,
         author,
+        wip,
     } = paint;
     // Merges keep their ring: the author is the one of the merged commits.
     let author = author.filter(|_| !merge);
@@ -132,6 +154,10 @@ pub fn commit_cell(
             let top = bounds.origin.y;
             let bottom = top + px(ROW_HEIGHT);
             let node = point(x(lane), top + px(ROW_HEIGHT / 2.0));
+            if let Some(w) = wip {
+                let end = if w.ends_here { node.y } else { bottom };
+                dotted(window, x(w.lane), top, end, w.color);
+            }
             if let Some(c) = connector {
                 let h = px(1.5);
                 window.paint_quad(fill(
@@ -245,11 +271,7 @@ pub fn fold_cell(first: &Row, width: f32, dark: bool) -> impl IntoElement + use<
             for &(l, c) in &through {
                 stroke(window, point(x(l), top), point(x(l), bottom), c);
             }
-            let mut y = top + px(2.0);
-            while y < bottom {
-                dot(window, point(x(lane), y + px(1.5)), 3.0, color);
-                y += px(6.0);
-            }
+            dotted(window, x(lane), top + px(2.0), bottom, color);
         },
     )
     .flex_none()
@@ -257,7 +279,29 @@ pub fn fold_cell(first: &Row, width: f32, dark: bool) -> impl IntoElement + use<
     .h(px(ROW_HEIGHT))
 }
 
-/// A lone node, for search results and the uncommitted changes row.
+/// The uncommitted changes row: a ring on the current commit's lane and a
+/// dotted line down to it.
+pub fn wip_cell(
+    lane: usize,
+    color: Hsla,
+    width: f32,
+    background: Hsla,
+) -> impl IntoElement + use<> {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let x = lane_x(bounds.origin.x, lane);
+            let center = bounds.origin.y + px(ROW_HEIGHT / 2.0);
+            dotted(window, x, center, bounds.origin.y + px(ROW_HEIGHT), color);
+            ring(window, point(x, center), NODE + 1.0, color, background);
+        },
+    )
+    .flex_none()
+    .w(px(width))
+    .h(px(ROW_HEIGHT))
+}
+
+/// A lone node, for search results.
 pub fn node_cell(
     lane: usize,
     color: Hsla,

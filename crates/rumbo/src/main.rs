@@ -13,6 +13,7 @@ mod file_history;
 mod github_picker;
 mod graph_paint;
 mod icons;
+mod jira_account;
 mod ops;
 mod palette;
 mod pr_form;
@@ -22,9 +23,12 @@ mod repo_new;
 mod repo_view;
 mod settings_view;
 mod shortcuts;
+mod skeletons;
+mod splash;
 mod start;
 mod state;
 mod summary;
+mod terminal;
 mod theme;
 mod workspace;
 
@@ -73,14 +77,65 @@ fn main() {
             // Windows), so the window keeps the app's colors edge to edge. On
             // macOS the system buttons stay; on Linux the window manager's
             // title bar stays unless it grants client-side decorations.
-            let options = WindowOptions {
+            let mut options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(720.0), px(480.0))),
                 ..component::TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Workspace::new(theme, open, window, cx))
+            // macOS draws its window buttons at a fixed spot: centered in
+            // Rumbo's taller top bar, so they sit beside the Rumbo button
+            // instead of over it.
+            if cfg!(target_os = "macos") {
+                let light = 16.0;
+                let y = (workspace::TITLE_BAR_HEIGHT - light) / 2.0;
+                options.titlebar = Some(TitlebarOptions {
+                    traffic_light_position: Some(point(px(16.0), px(y))),
+                    ..component::TitleBar::title_bar_options()
+                });
+            }
+            // The logo first; once it is on screen, the main window. The
+            // logo closes when the main window has drawn its first frame.
+            // Without the logo (it could not open), the main window opens
+            // anyway.
+            let main = Rc::new(std::cell::RefCell::new(Some((options, open))));
+            let later = main.clone();
+            let splash = cx.open_window(splash::options(cx), move |window, cx| {
+                workspace::apply_theme(theme, window, cx);
+                window.on_next_frame(move |window, cx| {
+                    if let Some((options, open)) = later.borrow_mut().take() {
+                        open_main(options, theme, open, Some(window.window_handle()), cx);
+                    }
+                });
+                cx.new(|_| splash::Splash)
+            });
+            cx.spawn(async move |cx| {
+                if splash.await.is_err()
+                    && let Some((options, open)) = main.borrow_mut().take()
+                {
+                    cx.update(|cx| open_main(options, theme, open, None, cx));
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
         });
+}
+
+/// Opens the main window; `splash` closes once it has drawn its first frame.
+fn open_main(
+    options: WindowOptions,
+    theme: ThemeChoice,
+    open: Option<PathBuf>,
+    splash: Option<AnyWindowHandle>,
+    cx: &mut App,
+) {
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        if let Some(splash) = splash {
+            window.on_next_frame(move |_, cx| {
+                splash
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            });
+        }
+        cx.new(|cx| Workspace::new(theme, open, window, cx))
+    })
+    .detach_and_log_err(cx);
 }

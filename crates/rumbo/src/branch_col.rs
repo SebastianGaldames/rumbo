@@ -236,11 +236,12 @@ impl RepoView {
                                         label.name.clone(),
                                         window,
                                         cx,
-                                        move |m, _, cx| {
+                                        move |m, window, cx| {
                                             RepoView::ref_menu(
                                                 weak.clone(),
                                                 r.clone(),
                                                 current.clone(),
+                                                window,
                                                 cx,
                                                 m,
                                             )
@@ -423,8 +424,15 @@ impl RepoView {
         } else {
             self.branch_dnd(chip, BranchRef::of(&r), color, cx)
         };
-        chip.context_menu(move |menu, _, cx| {
-            RepoView::ref_menu(weak.clone(), menu_ref.clone(), current.clone(), cx, menu)
+        chip.context_menu(move |menu, window, cx| {
+            RepoView::ref_menu(
+                weak.clone(),
+                menu_ref.clone(),
+                current.clone(),
+                window,
+                cx,
+                menu,
+            )
         })
         .into_any_element()
     }

@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
@@ -40,10 +39,13 @@ enum Phase {
         code: Arc<Mutex<Option<String>>>,
         url: String,
         cancel: Arc<AtomicBool>,
+        /// The code was copied and GitHub opened, once it arrived.
+        sent: bool,
     },
     Connected {
         account: Account,
-        orgs: Vec<String>,
+        /// `None` while loading.
+        orgs: Option<Vec<String>>,
         owner: Owner,
         /// `None` while loading.
         repos: Option<Result<Vec<RepoInfo>, String>>,
@@ -78,9 +80,10 @@ pub struct GithubPicker {
     _subscriptions: Vec<Subscription>,
 }
 
-fn explain(error: &AccountError, cx: &App) -> String {
+pub fn explain(error: &AccountError, cx: &App) -> String {
     match error {
         AccountError::Unauthorized => t(cx, "gh-error-unauthorized"),
+        AccountError::NameTaken => t(cx, "gh-error-name-taken"),
         AccountError::Network(_) => t(cx, "gh-error-network"),
         AccountError::Denied => t(cx, "gh-error-denied"),
         AccountError::Store(e) => ta(cx, "gh-error-store", [("error", e.clone().into())]),
@@ -222,7 +225,7 @@ impl GithubPicker {
         }
         self.phase = Phase::Connected {
             account: account.clone(),
-            orgs: Vec::new(),
+            orgs: None,
             owner: Owner::Me,
             repos: None,
         };
@@ -244,7 +247,7 @@ impl GithubPicker {
                 } = &mut this.phase
                     && *current == account
                 {
-                    *o = orgs;
+                    *o = Some(orgs);
                     cx.notify();
                 }
             })
@@ -309,7 +312,12 @@ impl GithubPicker {
     ) {
         self.error = None;
         self.note = None;
-        self.phase = Phase::Waiting { code, url, cancel };
+        self.phase = Phase::Waiting {
+            code,
+            url,
+            cancel,
+            sent: false,
+        };
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -317,6 +325,18 @@ impl GithubPicker {
                     .await;
                 let going = this
                     .update(cx, |this, cx| {
+                        // As soon as the code is known: copy it and open
+                        // GitHub's page, so the person only has to paste.
+                        if let Phase::Waiting {
+                            code, url, sent, ..
+                        } = &mut this.phase
+                            && !*sent
+                            && let Some(c) = code.lock().ok().and_then(|c| c.clone())
+                        {
+                            *sent = true;
+                            cx.write_to_clipboard(ClipboardItem::new_string(c));
+                            cx.open_url(url);
+                        }
                         cx.notify();
                         matches!(this.phase, Phase::Waiting { .. })
                     })
@@ -364,8 +384,24 @@ impl GithubPicker {
         .detach();
     }
 
-    /// A token was kept: list its login and show it.
+    /// A token was kept: list its login and show it. An account already
+    /// connected through `gh` stays as it was, and the token is not kept.
     fn token_added(&mut self, account: Account, cx: &mut Context<Self>) {
+        if let Some(gh) = self
+            .connection
+            .as_ref()
+            .and_then(|c| c.full_gh_login(&account.login))
+            .cloned()
+        {
+            let _ = account::forget_token(&account.login);
+            self.note = Some(ta(
+                cx,
+                "gh-already-gh",
+                [("login", gh.login.clone().into())],
+            ));
+            self.check(Select::Id(gh.id()), cx);
+            return;
+        }
         let id = account.id();
         update_settings(cx, |s| {
             s.add_github_account(&account.login);
@@ -395,7 +431,6 @@ impl GithubPicker {
                 };
                 let code = Arc::new(Mutex::new(Some(device.user_code.clone())));
                 let cancel = Arc::new(AtomicBool::new(false));
-                cx.open_url(&device.verification_uri);
                 this.wait_in_browser(device.verification_uri.clone(), code, cancel.clone(), cx);
                 let task = cx
                     .background_executor()
@@ -517,8 +552,14 @@ impl GithubPicker {
         }
     }
 
+    /// Adding an account, three ways in order: `gh` (its own sign-in in the
+    /// browser; the login stays in `gh`), GitHub's sign-in in the browser
+    /// for Rumbo itself (the token goes to the system credential store), or
+    /// a pasted token.
     fn render_add(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted_fg = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let (muted_fg, border, fg) = (theme.muted_foreground, theme.border, theme.foreground);
+        let dark = theme.is_dark();
         let browser = account::CLIENT_ID.is_some();
         let gh_installed = self.connection.as_ref().is_some_and(|c| c.gh_installed);
         let has_accounts = self
@@ -529,8 +570,128 @@ impl GithubPicker {
             .connection
             .as_ref()
             .is_some_and(|c| c.accounts.iter().any(|a| a.via == Via::Gh));
+        let way = |n: usize, icon: Icon, title: String, body: String| {
+            h_flex()
+                .items_start()
+                .gap_3()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(border)
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .size(px(28.0))
+                        .justify_center()
+                        .rounded_full()
+                        .bg(base_blue(dark).opacity(0.12))
+                        .child(icon.small().text_color(base_blue(dark))),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .child(div().text_color(muted_fg).child(format!("{n}.")))
+                                .child(title),
+                        )
+                        .child(div().text_xs().text_color(muted_fg).child(body)),
+                )
+        };
+        // 1. The browser with a code, through `gh` (the way that always
+        // works when `gh` is installed). 2. The browser without `gh`, only
+        // when Rumbo has an OAuth App client ID. Then a token.
+        let gh_way = way(
+            1,
+            Icon::new(crate::icons::BROWSER),
+            t(cx, "gh-way-gh"),
+            t(
+                cx,
+                if gh_installed {
+                    "gh-way-gh-why"
+                } else {
+                    "gh-no-gh"
+                },
+            ),
+        )
+        .child(
+            Button::new("gh-connect-gh")
+                .small()
+                .primary()
+                .label(t(cx, "gh-way-gh-go"))
+                .tooltip(t(
+                    cx,
+                    if has_gh_login {
+                        "gh-add-gh-tip"
+                    } else {
+                        "gh-connect-gh-tip"
+                    },
+                ))
+                .disabled(!gh_installed)
+                .on_click(cx.listener(|this, _, _, cx| this.login_with_gh(cx))),
+        );
+        let browser_way = way(
+            2,
+            Icon::new(crate::icons::BROWSER),
+            t(cx, "gh-way-browser"),
+            t(
+                cx,
+                if browser {
+                    "gh-way-browser-why"
+                } else {
+                    "gh-way-browser-off"
+                },
+            ),
+        )
+        .child(
+            Button::new("gh-connect-browser")
+                .small()
+                .when(!gh_installed, |b| b.primary())
+                .when(gh_installed, |b| b.outline())
+                .label(t(cx, "gh-way-browser-go"))
+                .tooltip(t(cx, "gh-connect-browser-tip"))
+                .disabled(self.busy || !browser)
+                .on_click(cx.listener(|this, _, _, cx| this.login_in_browser(cx))),
+        );
+        let token_way = way(
+            if browser { 3 } else { 2 },
+            Icon::new(crate::icons::TOKEN),
+            t(cx, "gh-way-token"),
+            t(cx, "gh-token-note"),
+        );
+        let token_field = v_flex()
+            .gap_1()
+            .pl(px(40.0))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.token).mask_toggle()))
+                    .child(
+                        Button::new("gh-token-use")
+                            .small()
+                            .outline()
+                            .label(t(cx, "gh-token-use"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, w, cx| this.use_token(w, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("gh-token-create")
+                    .text_xs()
+                    .text_color(base_blue(dark))
+                    .cursor_pointer()
+                    .child(t(cx, "gh-token-create"))
+                    .on_click(|_, _, cx| cx.open_url(account::TOKEN_URL)),
+            );
         v_flex()
-            .gap_3()
+            .gap_2()
             .when(has_accounts, |d| {
                 d.child(
                     h_flex()
@@ -551,7 +712,7 @@ impl GithubPicker {
                         ),
                 )
             })
-            .child(div().text_sm().text_color(muted_fg).child(t(
+            .child(div().text_sm().text_color(muted_fg).pb_1().child(t(
                 cx,
                 if has_accounts {
                     "gh-add-why"
@@ -559,102 +720,9 @@ impl GithubPicker {
                     "gh-connect-why"
                 },
             )))
-            .when(gh_installed || browser, |d| {
-                d.child(
-                    h_flex()
-                        .gap_2()
-                        .when(gh_installed, |d| {
-                            d.child(
-                                Button::new("gh-connect-gh")
-                                    .small()
-                                    .primary()
-                                    .label(t(
-                                        cx,
-                                        if has_accounts {
-                                            "gh-add-account"
-                                        } else {
-                                            "gh-connect"
-                                        },
-                                    ))
-                                    .tooltip(t(
-                                        cx,
-                                        if has_gh_login {
-                                            "gh-add-gh-tip"
-                                        } else {
-                                            "gh-connect-gh-tip"
-                                        },
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| this.login_with_gh(cx))),
-                            )
-                        })
-                        .when(!gh_installed && browser, |d| {
-                            d.child(
-                                Button::new("gh-connect-browser")
-                                    .small()
-                                    .primary()
-                                    .label(t(
-                                        cx,
-                                        if has_accounts {
-                                            "gh-add-account"
-                                        } else {
-                                            "gh-connect"
-                                        },
-                                    ))
-                                    .tooltip(t(cx, "gh-connect-browser-tip"))
-                                    .disabled(self.busy)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.login_in_browser(cx)),
-                                    ),
-                            )
-                        }),
-                )
-            })
-            .when(!gh_installed, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted_fg)
-                        .child(t(cx, "gh-no-gh")),
-                )
-            })
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child(t(cx, "gh-token-label")),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.token).mask_toggle()))
-                            .child(
-                                Button::new("gh-token-use")
-                                    .small()
-                                    .outline()
-                                    .label(t(cx, "gh-token-use"))
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, w, cx| this.use_token(w, cx))),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child(t(cx, "gh-token-note"))
-                            .child(
-                                div()
-                                    .id("gh-token-create")
-                                    .text_color(base_blue(cx.theme().is_dark()))
-                                    .cursor_pointer()
-                                    .child(t(cx, "gh-token-create"))
-                                    .on_click(|_, _, cx| cx.open_url(account::TOKEN_URL)),
-                            ),
-                    ),
-            )
+            .child(gh_way)
+            .when(browser, |d| d.child(browser_way))
+            .child(token_way.flex_wrap().child(token_field.w_full()))
             .into_any_element()
     }
 
@@ -667,16 +735,20 @@ impl GithubPicker {
         let theme = cx.theme();
         let (muted_fg, border) = (theme.muted_foreground, theme.border);
         let dark = theme.is_dark();
+        let ready = code.is_some();
+        let copy = code.clone();
         v_flex()
             .gap_3()
             .items_center()
             .py_2()
-            .child(
-                div()
-                    .text_sm()
-                    .text_center()
-                    .child(t(cx, "gh-waiting-steps")),
-            )
+            .child(div().text_sm().text_center().child(t(
+                cx,
+                if ready {
+                    "gh-waiting-steps"
+                } else {
+                    "gh-waiting-code"
+                },
+            )))
             .child(
                 div()
                     .px_4()
@@ -687,23 +759,30 @@ impl GithubPicker {
                     .text_2xl()
                     .font_weight(FontWeight::BOLD)
                     .font_family(cx.theme().mono_font_family.clone())
-                    .child(code.clone().unwrap_or_else(|| "····-····".into())),
+                    .child(code.unwrap_or_else(|| "····-····".into())),
             )
             .child(
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("gh-open")
+                        Button::new("gh-copy-code")
                             .small()
-                            .primary()
-                            .label(t(cx, "gh-open-github"))
-                            .disabled(code.is_none())
+                            .outline()
+                            .label(t(cx, "gh-copy-code"))
+                            .disabled(!ready)
                             .on_click(move |_, _, cx| {
-                                if let Some(code) = &code {
+                                if let Some(code) = &copy {
                                     cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
                                 }
-                                cx.open_url(&url);
                             }),
+                    )
+                    .child(
+                        Button::new("gh-open")
+                            .small()
+                            .outline()
+                            .label(t(cx, "gh-open-github"))
+                            .disabled(!ready)
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
                     .child(
                         Button::new("gh-cancel")
@@ -720,103 +799,6 @@ impl GithubPicker {
                     .text_color(muted_fg)
                     .child(Spinner::new().xsmall().color(base_blue(dark)))
                     .child(t(cx, "gh-waiting")),
-            )
-            .into_any_element()
-    }
-
-    /// The account in use, a menu to switch to another or add one, and
-    /// what can be done with the one in use.
-    fn render_accounts(&self, account: &Account, cx: &mut Context<Self>) -> AnyElement {
-        let muted_fg = cx.theme().muted_foreground;
-        let weak = cx.entity().downgrade();
-        let accounts: Vec<(Account, String)> = self
-            .connection
-            .as_ref()
-            .map(|c| {
-                c.accounts
-                    .iter()
-                    .map(|a| {
-                        let label = format!("{} ({})", a.login, via_label(a, cx));
-                        (a.clone(), label)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let current = account.id();
-        let add_label = t(cx, "gh-add-account");
-        let menu = Button::new("gh-account")
-            .xsmall()
-            .ghost()
-            .icon(IconName::CircleUser)
-            .label(ta(
-                cx,
-                "gh-connected-as",
-                [
-                    ("login", account.login.clone().into()),
-                    ("via", via_label(account, cx).into()),
-                ],
-            ))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (a, label) in &accounts {
-                    let (a, weak) = (a.clone(), weak.clone());
-                    menu = menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .checked(a.id() == current)
-                            .on_click(move |_, _, cx| {
-                                weak.update(cx, |this, cx| this.switch_to(a.clone(), cx))
-                                    .ok();
-                            }),
-                    );
-                }
-                let weak = weak.clone();
-                menu.separator()
-                    .item(
-                        PopupMenuItem::new(add_label.clone()).on_click(move |_, _, cx| {
-                            weak.update(cx, |this, cx| this.show_add(cx)).ok();
-                        }),
-                    )
-            });
-        let removing = account.clone();
-        h_flex()
-            .gap_1()
-            .text_xs()
-            .text_color(muted_fg)
-            .child(div().flex_1().min_w_0().child(menu))
-            .when(
-                account.via == Via::Gh && account.active && !account.limited,
-                |d| {
-                    d.child(
-                        Button::new("gh-relogin")
-                            .xsmall()
-                            .ghost()
-                            .label(t(cx, "gh-login-again"))
-                            .tooltip(t(cx, "gh-login-again-tip"))
-                            .on_click(cx.listener(|this, _, _, cx| this.login_with_gh(cx))),
-                    )
-                },
-            )
-            .child(
-                Button::new("gh-remove")
-                    .xsmall()
-                    .ghost()
-                    .label(t(
-                        cx,
-                        if account.is_token() {
-                            "gh-disconnect"
-                        } else {
-                            "gh-remove"
-                        },
-                    ))
-                    .tooltip(t(
-                        cx,
-                        if account.is_token() {
-                            "gh-disconnect-tip"
-                        } else {
-                            "gh-remove-tip"
-                        },
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove(&removing, cx))),
             )
             .into_any_element()
     }
@@ -978,6 +960,9 @@ impl GithubPicker {
             .into_any_element()
     }
 
+    /// Two columns: on the left whose repositories to show (the accounts,
+    /// then the chosen account's own and shared ones, then its
+    /// organizations); on the right a filter and the repositories.
     fn render_connected(&self, cx: &mut Context<Self>) -> AnyElement {
         let Phase::Connected {
             account,
@@ -989,52 +974,163 @@ impl GithubPicker {
             return div().into_any_element();
         };
         let theme = cx.theme();
-        let (muted_fg, border, hover, fg) = (
+        let (muted_fg, border, hover, fg, sidebar) = (
             theme.muted_foreground,
             theme.border,
             theme.list_hover,
             theme.foreground,
+            theme.sidebar,
         );
         let dark = theme.is_dark();
         let selected_bg = base_blue(dark).opacity(0.15);
-        let weak = cx.entity().downgrade();
-        let me = account.login.clone();
-        let owner_label = match owner {
-            Owner::Me => ta(cx, "gh-owner-me", [("login", me.clone().into())]),
-            Owner::Org(o) => o.clone(),
+        let accent = base_blue(dark);
+
+        let heading = |text: String| {
+            div()
+                .px_2()
+                .pt_3()
+                .pb_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(muted_fg)
+                .child(text.to_uppercase())
         };
-        let (owners_me, owners_orgs, current) = (me.clone(), orgs.clone(), owner.clone());
-        let owner_menu = Button::new("gh-owner")
-            .small()
-            .outline()
-            .label(owner_label)
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, cx| {
-                let label = ta(cx, "gh-owner-me", [("login", owners_me.clone().into())]);
-                let weak_me = weak.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(label)
-                        .checked(current == Owner::Me)
-                        .on_click(move |_, _, cx| {
-                            weak_me.update(cx, |this, cx| this.load(Owner::Me, cx)).ok();
-                        }),
-                );
-                if !owners_orgs.is_empty() {
-                    menu = menu.separator();
-                }
-                for org in &owners_orgs {
-                    let (org, weak) = (org.clone(), weak.clone());
-                    let checked = current == Owner::Org(org.clone());
-                    menu = menu.item(PopupMenuItem::new(org.clone()).checked(checked).on_click(
-                        move |_, _, cx| {
-                            weak.update(cx, |this, cx| this.load(Owner::Org(org.clone()), cx))
-                                .ok();
-                        },
-                    ));
-                }
-                menu
-            });
-        let header = self.render_accounts(account, cx);
+        let item = |id: ElementId, icon: Icon, label: String, selected: bool| {
+            h_flex()
+                .id(id)
+                .px_2()
+                .py_1()
+                .gap_2()
+                .rounded_md()
+                .text_sm()
+                .text_color(fg)
+                .cursor_pointer()
+                .when(selected, |d| {
+                    d.bg(selected_bg).font_weight(FontWeight::MEDIUM)
+                })
+                .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                .child(
+                    icon.xsmall()
+                        .text_color(if selected { accent } else { muted_fg }),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(label))
+        };
+
+        // Accounts.
+        let accounts = self
+            .connection
+            .as_ref()
+            .map(|c| c.accounts.clone())
+            .unwrap_or_default();
+        let account_rows: Vec<AnyElement> = accounts
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let selected = a.id() == account.id();
+                let via = match a.via {
+                    Via::Gh => "gh",
+                    Via::Token(_) => "token",
+                };
+                item(
+                    ("gh-acc", i).into(),
+                    Icon::new(IconName::CircleUser),
+                    a.login.clone(),
+                    selected,
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px_1()
+                        .rounded_sm()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .bg(border.opacity(0.5))
+                        .child(via),
+                )
+                .when(!selected, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| this.switch_to(a.clone(), cx)))
+                })
+                .into_any_element()
+            })
+            .collect();
+        let add_row = item(
+            "gh-acc-add".into(),
+            Icon::new(IconName::Plus),
+            t(cx, "gh-add-account"),
+            false,
+        )
+        .text_color(muted_fg)
+        .on_click(cx.listener(|this, _, _, cx| this.show_add(cx)));
+
+        // The chosen account's repositories.
+        let mine = item(
+            "gh-own-me".into(),
+            Icon::new(IconName::Folder),
+            t(cx, "gh-owner-mine"),
+            *owner == Owner::Me,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.load(Owner::Me, cx)));
+        let shared = item(
+            "gh-own-shared".into(),
+            Icon::new(crate::icons::SHARED),
+            t(cx, "gh-owner-shared"),
+            *owner == Owner::Shared,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.load(Owner::Shared, cx)));
+
+        // Its organizations.
+        let org_rows: AnyElement = match orgs {
+            None => v_flex()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .child(crate::skeletons::bar(110.0))
+                .child(crate::skeletons::bar(80.0))
+                .into_any_element(),
+            Some(list) if list.is_empty() => div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(muted_fg)
+                .child(t(cx, "gh-no-orgs"))
+                .into_any_element(),
+            Some(list) => v_flex()
+                .gap_0p5()
+                .children(list.iter().enumerate().map(|(i, org)| {
+                    let o = Owner::Org(org.clone());
+                    let selected = *owner == o;
+                    item(
+                        ("gh-org", i).into(),
+                        Icon::new(crate::icons::ORG),
+                        org.clone(),
+                        selected,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.load(o.clone(), cx)))
+                }))
+                .into_any_element(),
+        };
+
+        let side = v_flex()
+            .id("gh-side")
+            .flex_none()
+            .w(px(210.0))
+            .h_full()
+            .p_1()
+            .border_r_1()
+            .border_color(border)
+            .bg(sidebar)
+            .overflow_y_scroll()
+            .child(heading(t(cx, "gh-side-accounts")))
+            .child(v_flex().gap_0p5().children(account_rows).child(add_row))
+            .child(heading(ta(
+                cx,
+                "gh-side-repos-of",
+                [("login", account.login.clone().into())],
+            )))
+            .child(v_flex().gap_0p5().child(mine).child(shared))
+            .child(heading(t(cx, "gh-side-orgs")))
+            .child(org_rows);
+
         // A fine-grained `gh` token hides organizations: say why and offer
         // the browser sign-in, which gives `gh` a full login.
         let limited = account.limited.then(|| {
@@ -1056,11 +1152,7 @@ impl GithubPicker {
         });
         let filter = self.filter.read(cx).value().to_lowercase();
         let list: AnyElement = match repos {
-            None => h_flex()
-                .h(px(120.0))
-                .justify_center()
-                .child(Spinner::new().small().color(base_blue(dark)))
-                .into_any_element(),
+            None => crate::skeletons::list(7),
             Some(Err(e)) => div()
                 .p_3()
                 .text_sm()
@@ -1092,6 +1184,9 @@ impl GithubPicker {
                         .into_any_element()
                 } else {
                     let i18n = i18n(cx);
+                    // The owner is plain from the column for the person's
+                    // own and an organization's; shared ones show it.
+                    let full = *owner == Owner::Shared;
                     let rows = shown.into_iter().enumerate().map(|(i, r)| {
                         let selected = self.selected.as_deref() == Some(r.full_name.as_str());
                         let picked = (r.full_name.clone(), r.clone_url.clone(), r.name.clone());
@@ -1117,7 +1212,11 @@ impl GithubPicker {
                                     .gap_1p5()
                                     .text_sm()
                                     .text_color(fg)
-                                    .child(div().truncate().child(r.full_name.clone()))
+                                    .child(div().truncate().child(if full {
+                                        r.full_name.clone()
+                                    } else {
+                                        r.name.clone()
+                                    }))
                                     .when(r.private, |d| {
                                         d.child(
                                             Icon::new(crate::icons::PRIVATE)
@@ -1156,32 +1255,31 @@ impl GithubPicker {
                     });
                     div()
                         .id("gh-repos")
+                        .flex_1()
+                        .min_h_0()
                         .overflow_y_scrollbar()
-                        .max_h(px(260.0))
-                        .child(v_flex().gap_0p5().children(rows))
+                        .child(v_flex().gap_0p5().p_1().children(rows))
                         .into_any_element()
                 }
             }
         };
-        v_flex()
+        let main = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .gap_2()
-            .child(header)
+            .p_2()
             .children(limited)
-            .child(
-                h_flex().gap_2().child(owner_menu).child(
-                    div()
-                        .flex_1()
-                        .child(Input::new(&self.filter).small().cleanable(true)),
-                ),
-            )
-            .child(
-                div()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(border)
-                    .p_1()
-                    .child(list),
-            )
+            .child(Input::new(&self.filter).small().cleanable(true))
+            .child(list);
+        h_flex()
+            .h(px(320.0))
+            .rounded_md()
+            .border_1()
+            .border_color(border)
+            .overflow_hidden()
+            .child(side)
+            .child(main)
             .into_any_element()
     }
 }
@@ -1190,11 +1288,7 @@ impl Render for GithubPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (danger, muted_fg) = (cx.theme().danger, cx.theme().muted_foreground);
         let body = match &self.phase {
-            Phase::Checking => h_flex()
-                .h(px(80.0))
-                .justify_center()
-                .child(Spinner::new().small())
-                .into_any_element(),
+            Phase::Checking => crate::skeletons::list(2),
             Phase::Add => self.render_add(cx),
             Phase::Waiting { code, url, .. } => {
                 let code = code.lock().ok().and_then(|c| c.clone());

@@ -948,7 +948,7 @@ impl ConflictsPanel {
             ))
             .into_any_element(),
             FileState::None => message(t(cx, "conflict-pick-file")).into_any_element(),
-            FileState::Loading => message(t(cx, "loading")).into_any_element(),
+            FileState::Loading => crate::skeletons::lines(10),
             FileState::Failed(e) => div()
                 .px_4()
                 .text_sm()

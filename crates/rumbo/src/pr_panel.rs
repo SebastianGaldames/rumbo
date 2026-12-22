@@ -591,16 +591,7 @@ impl Render for PrPanel {
             panel = panel.child(self.render_meta(pr, cx));
         }
         match &self.state {
-            State::Loading => {
-                panel = panel.child(
-                    div()
-                        .px_4()
-                        .py_2()
-                        .text_sm()
-                        .text_color(muted_fg)
-                        .child(t(cx, "loading")),
-                )
-            }
+            State::Loading => panel = panel.child(crate::skeletons::lines(8)),
             State::Failed(e) => {
                 let text = crate::pr_text::forge_problem_text(e, cx);
                 panel = panel.child(

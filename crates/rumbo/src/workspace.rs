@@ -13,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use rumbo_config::{Project, ThemeChoice};
+use rumbo_config::{Project, Session, SessionGroup, ThemeChoice};
 use rumbo_i18n::{I18n, Lang};
 
 use crate::actions::*;
@@ -22,7 +22,7 @@ use crate::repo_new::Kind;
 use crate::repo_view::RepoView;
 use crate::start::{StartEvent, StartView};
 use crate::state::{Strings, now, settings, t, update_settings};
-use crate::summary::{OpenRepo, SummaryView};
+use crate::summary::{SummaryEvent, SummaryView};
 use crate::theme::base_blue;
 
 /// `t` under another name: `close_tab` has a local `t`.
@@ -76,8 +76,13 @@ pub struct Workspace {
     tabs_overflow: bool,
     /// The app page (accounts, settings, about) over the tabs' content.
     app_page: Option<(Entity<AppPage>, Subscription)>,
+    /// Opening the saved session: the tabs are not saved meanwhile.
+    restoring: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+/// Height of the window's title bar (the top bar).
+pub const TITLE_BAR_HEIGHT: f32 = 46.0;
 
 /// How far an arrow moves the tabs.
 const TABS_STEP: f32 = 240.0;
@@ -121,9 +126,13 @@ impl Workspace {
             tabs_scroll: ScrollHandle::new(),
             tabs_overflow: false,
             app_page: None,
+            restoring: false,
             _subscriptions: vec![appearance, start_events],
         };
         window.focus(&this.focus, cx);
+        // What was open last time comes back; the start screen shows only
+        // when nothing was.
+        this.restore_session(window, cx);
         if let Some(path) = open {
             this.open_path(path, window, cx);
         }
@@ -265,32 +274,85 @@ impl Workspace {
         }
         if let Some(project) = settings(cx).project_of(&root) {
             self.open_project(project, window, cx);
-            if let Some((g, t)) = self.find_repo(&root, cx) {
-                self.activate(g, t, window, cx);
-            }
+            self.show_group_repo(Some(project), &root, window, cx);
             return;
         }
-        let tab = self.new_repo_tab(root, window, cx);
-        // Replace a start tab that is showing, or add to the loose group.
-        let g = match self.groups.get(self.active) {
-            Some(group) if group.project.is_none() => self.active,
-            _ => match self.groups.iter().position(|g| g.project.is_none()) {
-                Some(g) => g,
-                None => {
-                    self.groups.push(Group {
-                        project: None,
-                        tabs: Vec::new(),
-                        active: 0,
-                    });
-                    self.groups.len() - 1
+        // Replace a start tab that is showing, and list it with the loose
+        // repositories.
+        self.close_active_start(cx);
+        let g = self.loose_group(window, cx);
+        if let Some(summary) = self.summary_of(g) {
+            summary.update(cx, |s, cx| s.add_loose(&root, cx));
+        }
+        self.show_group_repo(None, &root, window, cx);
+    }
+
+    /// The group of the repositories opened without a project, made (with
+    /// its summary) if there is none. Returns its index.
+    fn loose_group(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        if let Some(g) = self.groups.iter().position(|g| g.project.is_none()) {
+            return g;
+        }
+        let summary = self.new_summary(None, window, cx);
+        self.groups.push(Group {
+            project: None,
+            tabs: vec![Tab::Summary(summary)],
+            active: 0,
+        });
+        self.groups.len() - 1
+    }
+
+    /// A summary, its rows opening repositories of its group.
+    fn new_summary(
+        &mut self,
+        project: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SummaryView> {
+        let summary = cx.new(|cx| SummaryView::new(project, cx));
+        let sub = cx.subscribe_in(
+            &summary,
+            window,
+            move |this, _, event: &SummaryEvent, window, cx| match event {
+                SummaryEvent::Open(root) => this.show_group_repo(project, root, window, cx),
+                SummaryEvent::Remove(root) => this.forget_loose(root, window, cx),
+                SummaryEvent::Close => {
+                    // Closing the summary closes the whole group.
+                    if let Some(g) = this.groups.iter().position(|g| g.project == project)
+                        && let Some(t) = this.groups[g]
+                            .tabs
+                            .iter()
+                            .position(|tab| matches!(tab, Tab::Summary(_)))
+                    {
+                        this.close_tab(g, Some(t), window, cx);
+                    }
                 }
             },
+        );
+        self._subscriptions.push(sub);
+        summary
+    }
+
+    /// The summary of a group.
+    fn summary_of(&self, g: usize) -> Option<Entity<SummaryView>> {
+        self.groups.get(g)?.tabs.iter().find_map(|tab| match tab {
+            Tab::Summary(s) => Some(s.clone()),
+            _ => None,
+        })
+    }
+
+    /// Takes a loose repository out of its summary, closing its tab.
+    fn forget_loose(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(g) = self.groups.iter().position(|g| g.project.is_none()) else {
+            return;
         };
-        self.close_active_start(cx);
-        let group = &mut self.groups[g];
-        group.tabs.push(tab);
-        let t = group.tabs.len() - 1;
-        self.activate(g, t, window, cx);
+        if let Some(summary) = self.summary_of(g) {
+            summary.update(cx, |s, cx| s.remove_loose(root, cx));
+        }
+        match self.find_repo(root, cx) {
+            Some((g, t)) => self.close_tab(g, Some(t), window, cx),
+            None => self.save_session(cx),
+        }
     }
 
     fn open_project(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -308,15 +370,22 @@ impl Workspace {
             self.activate(g, t, window, cx);
             return;
         }
-        let summary = cx.new(|cx| SummaryView::new(index, cx));
-        let sub = cx.subscribe_in(&summary, window, |this, _, event: &OpenRepo, window, cx| {
-            if let Some((g, t)) = this.find_repo(&event.0, cx) {
-                this.activate(g, t, window, cx);
-            }
-        });
-        self._subscriptions.push(sub);
+        let g = self.add_project_group(index, project.repos, window, cx);
+        self.activate(g, 0, window, cx);
+    }
+
+    /// Adds a project's group: its summary, then a tab for each of `repos`.
+    /// Returns the group's index.
+    fn add_project_group(
+        &mut self,
+        index: usize,
+        repos: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let summary = self.new_summary(Some(index), window, cx);
         let mut tabs = vec![Tab::Summary(summary)];
-        for repo in project.repos {
+        for repo in repos {
             tabs.push(self.new_repo_tab(repo, window, cx));
         }
         self.groups.push(Group {
@@ -324,8 +393,187 @@ impl Workspace {
             tabs,
             active: 0,
         });
-        let g = self.groups.len() - 1;
-        self.activate(g, 0, window, cx);
+        self.groups.len() - 1
+    }
+
+    /// Shows a repository of an open group (a project's, or the loose
+    /// repositories' with `None`), opening its tab again if it was closed
+    /// (in the order of the group's summary).
+    fn show_group_repo(
+        &mut self,
+        project: Option<usize>,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((g, t)) = self.find_repo(root, cx) {
+            self.activate(g, t, window, cx);
+            return;
+        }
+        let Some(g) = self.groups.iter().position(|g| g.project == project) else {
+            return;
+        };
+        let order = self
+            .summary_of(g)
+            .map(|s| s.read(cx).repos(cx))
+            .unwrap_or_default();
+        let rank = |path: &Path| order.iter().position(|r| r == path).unwrap_or(usize::MAX);
+        let mine = rank(root);
+        // After the summary and every tab that comes first in the summary.
+        let at = self.groups[g]
+            .tabs
+            .iter()
+            .take_while(|tab| match tab {
+                Tab::Summary(_) => true,
+                Tab::Repo(r) => rank(&r.read(cx).path) < mine,
+                Tab::Start => false,
+            })
+            .count();
+        let tab = self.new_repo_tab(root.to_path_buf(), window, cx);
+        let group = &mut self.groups[g];
+        if group.active >= at {
+            group.active += 1;
+        }
+        group.tabs.insert(at, tab);
+        self.activate(g, at, window, cx);
+    }
+
+    /// The groups and tabs to open next time (start tabs are left out).
+    fn session(&self, cx: &App) -> Option<Session> {
+        let mut active = 0;
+        let mut groups = Vec::new();
+        for (i, group) in self.groups.iter().enumerate() {
+            let repos: Vec<PathBuf> = group
+                .tabs
+                .iter()
+                .filter_map(|tab| match tab {
+                    Tab::Repo(r) => Some(r.read(cx).path.clone()),
+                    _ => None,
+                })
+                .collect();
+            let showing = match group.tabs.get(group.active) {
+                Some(Tab::Repo(r)) => Some(r.read(cx).path.clone()),
+                _ => None,
+            };
+            let saved = match group.project {
+                Some(p) => {
+                    let Some(project) = settings(cx).projects.get(p) else {
+                        continue;
+                    };
+                    SessionGroup {
+                        project_root: project.root.clone(),
+                        project_name: project.root.is_none().then(|| project.name.clone()),
+                        repos,
+                        active: showing,
+                        ..Default::default()
+                    }
+                }
+                None => {
+                    let listed = self
+                        .summary_of(i)
+                        .map(|s| s.read(cx).repos(cx))
+                        .unwrap_or_default();
+                    if listed.is_empty() && repos.is_empty() {
+                        continue;
+                    }
+                    SessionGroup {
+                        active: showing,
+                        repos,
+                        listed,
+                        ..Default::default()
+                    }
+                }
+            };
+            if i == self.active {
+                active = groups.len();
+            }
+            groups.push(saved);
+        }
+        (!groups.is_empty()).then_some(Session { groups, active })
+    }
+
+    /// Saves the open groups and tabs when they changed.
+    fn save_session(&self, cx: &mut Context<Self>) {
+        if self.restoring {
+            return;
+        }
+        let session = self.session(cx);
+        if settings(cx).session != session {
+            update_settings(cx, |s| s.session = session);
+        }
+    }
+
+    /// Opens the groups and tabs open when Rumbo last closed. Repositories
+    /// that are gone, and projects no longer saved, are left out.
+    fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = settings(cx).session.clone() else {
+            return;
+        };
+        self.restoring = true;
+        let mut showing = None;
+        for (i, saved) in session.groups.iter().enumerate() {
+            let repos: Vec<PathBuf> = saved.repos.iter().filter(|p| p.exists()).cloned().collect();
+            let g = if saved.is_project() {
+                let Some(index) = settings(cx)
+                    .find_project(saved.project_root.as_deref(), saved.project_name.as_deref())
+                else {
+                    continue;
+                };
+                if self.groups.iter().any(|g| g.project == Some(index)) {
+                    continue;
+                }
+                self.add_project_group(index, repos, window, cx)
+            } else {
+                if self.groups.iter().any(|g| g.project.is_none()) {
+                    continue;
+                }
+                // Sessions saved before the loose summary have no list.
+                let mut listed: Vec<PathBuf> = saved
+                    .listed
+                    .iter()
+                    .filter(|p| p.exists())
+                    .cloned()
+                    .collect();
+                for repo in &repos {
+                    if !listed.contains(repo) {
+                        listed.push(repo.clone());
+                    }
+                }
+                if listed.is_empty() {
+                    continue;
+                }
+                let g = self.loose_group(window, cx);
+                if let Some(summary) = self.summary_of(g) {
+                    summary.update(cx, |s, cx| s.set_loose(listed, cx));
+                }
+                for repo in repos {
+                    let tab = self.new_repo_tab(repo, window, cx);
+                    self.groups[g].tabs.push(tab);
+                }
+                g
+            };
+            let group = &mut self.groups[g];
+            group.active = saved
+                .active
+                .as_ref()
+                .and_then(|path| {
+                    group
+                        .tabs
+                        .iter()
+                        .position(|tab| matches!(tab, Tab::Repo(r) if r.read(cx).path == *path))
+                })
+                .unwrap_or(0);
+            if i == session.active {
+                showing = Some(g);
+            }
+        }
+        self.restoring = false;
+        if self.groups.is_empty() {
+            return;
+        }
+        let g = showing.unwrap_or(0);
+        let t = self.groups[g].active;
+        self.activate(g, t, window, cx);
     }
 
     /// Closes the active tab if it is a start tab (it is replaced by what was
@@ -377,6 +625,7 @@ impl Workspace {
             }
             Tab::Summary(_) => window.focus(&self.focus, cx),
         }
+        self.save_session(cx);
         cx.notify();
     }
 
@@ -511,6 +760,7 @@ impl Workspace {
         } else {
             self.start.update(cx, |s, cx| s.refresh(cx));
             window.focus(&self.focus, cx);
+            self.save_session(cx);
         }
         cx.notify();
     }
@@ -849,9 +1099,12 @@ impl Workspace {
 
         // The window's own title bar: drag to move, double click to maximize,
         // and the minimize, maximize and close buttons in the app's colors.
+        // On macOS the bar keeps the toolkit's left space, where the system
+        // draws its three window buttons; elsewhere the Rumbo button starts
+        // near the edge.
         TitleBar::new()
-            .h(px(46.0))
-            .pl_2()
+            .h(px(TITLE_BAR_HEIGHT))
+            .when(!cfg!(target_os = "macos"), |d| d.pl_2())
             .bg(bar)
             .border_color(border)
             .child(row)

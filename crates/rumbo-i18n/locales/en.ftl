@@ -31,7 +31,6 @@ project-repo-count = { $count ->
 }
 opened-ago = opened { $when }
 no-repos-found = No repositories found in this folder or two levels below it.
-reading = Reading…
 
 ## Left column
 section-changes = Changes
@@ -68,7 +67,6 @@ detail-date = Date
 detail-commit = Commit
 detail-parents = Parents
 detail-files = Files
-loading = Loading…
 pick-file = Choose a file to see what changed.
 diff-binary = Binary file: no text to compare.
 diff-too-large = Too large to compare ({ $size } MB).
@@ -94,6 +92,17 @@ summary-remote = Remote
 summary-changes = Changes
 summary-ahead-behind = { $ahead } ahead · { $behind } behind
 summary-on-base = on main
+summary-remove = Remove from the list
+summary-close = Close
+summary-close-tip = Close this folder and all its tabs
+summary-close-loose-tip = Close the repositories without a folder and their tabs
+summary-terminal = Terminal
+summary-reload = Refresh
+summary-reload-tip = Read each repository's status again, without contacting the remote
+summary-empty = No repositories listed. Open them from "+" and they show here.
+open-terminal-repo = Open a terminal in this repository
+open-terminal-folder = Open a terminal in the project's folder
+terminal-failed = Could not open a terminal: { $error }
 fetch-all = Fetch all
 
 ## Errors and empty states
@@ -346,7 +355,7 @@ toolbar-stash-tip = Put your uncommitted changes aside in a stash
 toolbar-pop = Pop
 toolbar-pop-tip = Apply and delete the latest stash: { $message }
 toolbar-pop-none = No stashes to bring back
-fetch-all-tip = Fetch every repository of the project
+fetch-all-tip = Fetch what is new on the remote for every repository
 busy-fetch = Fetching…
 busy-pull = Pulling…
 busy-push = Pushing…
@@ -738,20 +747,17 @@ gh-connect-why = Connect to GitHub to see your repositories and your organizatio
 gh-connect = Connect to GitHub
 gh-connect-gh-tip = Uses GitHub CLI (gh): the login stays in gh and Rumbo keeps nothing.
 gh-connect-browser-tip = Sign in to GitHub in your browser.
-gh-no-gh = With GitHub CLI (gh) installed, Rumbo uses its login and keeps nothing.
-gh-token-label = Or use a personal token
+gh-no-gh = Needs GitHub CLI (gh) installed. Install it from cli.github.com or use a token.
 gh-token-placeholder = ghp_… or github_pat_…
 gh-token-use = Connect
 gh-token-note = Kept only in the system's secure store.
 gh-token-create = Create a token
-gh-waiting-steps = Copy this code and paste it on GitHub to allow the connection:
-gh-open-github = Copy and open GitHub
+gh-waiting-steps = This code is already copied and GitHub is open in your browser. Paste it there and authorize:
+gh-open-github = Open GitHub
 gh-waiting = Waiting for you to allow it in the browser…
-gh-connected-as = Connected as { $login } ({ $via })
 gh-via-gh = with gh
 gh-via-token = with a token
 gh-disconnect = Disconnect
-gh-owner-me = My repositories ({ $login })
 gh-filter = Filter repositories
 gh-no-repos = No repositories here.
 gh-no-match = No repository matches the filter.
@@ -790,3 +796,102 @@ accounts-why = The GitHub accounts Rumbo can use to list your repositories and s
 accounts-in-use = In use
 accounts-use = Use
 accounts-use-tip = Use this account to list repositories and show the authors' pictures
+
+## Jira and tasks
+jira-connect-why = Connect your Jira Cloud site to see your cards and create branches from them.
+jira-site = Site
+jira-site-placeholder = acme.atlassian.net
+jira-email = Email of your Atlassian account
+jira-email-placeholder = you@company.com
+jira-token = API token
+jira-token-placeholder = Paste the token
+jira-token-note = Kept only in the system's secure store.
+jira-connect = Connect to Jira
+jira-open-site = Open Jira
+jira-disconnect-tip = Forget the token of this site (Jira keeps it until you revoke it there)
+jira-error-unauthorized = Jira did not accept that email and token. Check that the token is complete and belongs to that email.
+jira-error-network = Could not reach Jira. Check your internet connection.
+jira-error-site = That site does not exist. Check its name (the part before .atlassian.net).
+jira-error-site-format = Write the site as it appears in your browser, for example acme.atlassian.net.
+jira-error-missing = Fill in the email and the token.
+jira-error-other = Jira could not be used right now. Try again in a moment.
+settings-tasks = Branches from tasks
+settings-branch-format-hint = Use { $key } for the card's key and { $title } for its title.
+settings-branch-example-title = Fix the login
+
+# Start screen cards, clone and create on GitHub.
+gh-error-name-taken = That GitHub account or organization already has a repository with that name. Choose another name.
+gh-way-gh = With GitHub in the browser
+gh-way-gh-why = Rumbo shows you a code: copy it, paste it on github.com and authorize. The login stays in GitHub CLI (gh), which also works for pull requests; Rumbo keeps nothing.
+gh-way-gh-go = Sign in in the browser
+gh-way-browser = In the browser, without gh
+gh-way-browser-why = You authorize Rumbo on github.com, without gh. The access is kept only in the system's secure store.
+gh-way-browser-off = Not available in this version of Rumbo. Use gh or a token.
+gh-way-browser-go = Sign in without gh
+gh-way-token = With a personal token
+gh-owner-mine = Mine
+gh-owner-shared = Shared with me
+gh-no-orgs = None
+gh-side-accounts = Accounts
+gh-side-repos-of = Repos of { $login }
+gh-side-orgs = Organizations
+create-only-here = Only on this computer
+create-on-github = On GitHub too
+create-github-none = No GitHub account is connected. Connect one to create the repository there too.
+create-owner = Owner on GitHub
+create-owner-personal = { $login } (personal)
+create-visibility = Visibility
+create-private = Private
+create-public = Public
+create-description = Description (optional)
+create-description-placeholder = What this repository is for
+create-local-failed = { $repo } was created on GitHub, but the folder could not be made here: { $error } You can clone it with “Clone”.
+gh-already-gh = { $login } was already connected through GitHub CLI (gh), so Rumbo keeps using that login and kept no other.
+gh-waiting-code = Asking GitHub for a code…
+gh-copy-code = Copy code
+settings-theme-about = “System” follows your computer's light or dark mode.
+settings-language-about = Rumbo's language. Changes right away.
+settings-tasks-about = When you create a branch from a Jira card, Rumbo names it with this format. Pick one; there is nothing to type.
+settings-branch-key-title = Key and title
+settings-branch-feature = With “feature/”
+settings-branch-key = Key only
+settings-branch-custom = Custom
+jira-section = Jira
+jira-section-connected = Connected to { $site } as { $name }. The account is managed in Accounts.
+
+# Rewriting history: reset and squash.
+
+reset-hard = Discard all
+reset-hard-title = Discard everything?
+reset-hard-body = The changes of those commits and every uncommitted change in the folder are lost. This cannot be undone from Rumbo.
+reset-done = The branch is now at { $commit }.
+reset-already-here = The branch is already at this commit.
+rewrite-published = Careful: { $count ->
+        [one] 1 of these commits is
+       *[other] { $count } of these commits are
+    } already on the remote. Pushing the branch afterwards will be rejected, since it would need a forced push, and Rumbo never forces one. Do it only if those commits were not shared.
+error-title-reset = Could not move the branch
+squash-title = Join { $count } commits into one
+squash-message = Message of the new commit (the messages of the { $count } commits; edit it as you like)
+squash-ok = Join
+squash-done = Commits joined into one.
+squash-staged = You have staged changes: they would end up in the joined commit. Commit them or unstage them first.
+error-title-squash = Could not join the commits
+stash-waiting = { $count ->
+    [one] 1 change is saved in the stash.
+   *[other] { $count } changes are saved in the stash.
+}
+reset-menu = Reset { $branch } to this commit
+reset-soft-menu = Soft: keep changes staged
+reset-mixed-menu = Mixed: keep changes unstaged
+reset-hard-menu = Hard: discard all changes…
+reset-confirm-title = Move the branch?
+reset-confirm = Move
+squash-marked = Join { $count } commits (squash)…
+squash-hint = Join commits: mark them with Ctrl or Shift + click
+squash-not-in-a-row = The marked commits must be in a row, with no other commits between them.
+squash-body = The { $count } marked commits of { $branch } become a single commit with the same changes. The commits after them are put back on top unchanged, and your uncommitted changes are left alone.
+squash-only-one = Mark at least two commits in a row to join them.
+squash-first = One of the marked commits is the repository's first: commits cannot be joined from there.
+squash-not-on-branch = The marked commits must be on the current branch. Switch to their branch to join them.
+squash-merges = There is a merge among or after the marked commits. For now commits can only be joined in a history without merges.

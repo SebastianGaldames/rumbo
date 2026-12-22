@@ -33,9 +33,13 @@ const API: &str = "https://api.github.com";
 /// Where to create a token with the scopes Rumbo needs.
 pub const TOKEN_URL: &str =
     "https://github.com/settings/tokens/new?scopes=repo,read:org&description=Rumbo";
-/// The OAuth App used for the browser sign-in without `gh`. Not a secret.
-/// Set at build time; without it the browser sign-in is not offered.
-pub const CLIENT_ID: Option<&str> = option_env!("RUMBO_GITHUB_CLIENT_ID");
+/// Rumbo's OAuth App, for the browser sign-in without `gh` (device flow).
+/// A client ID is not a secret: it only tells GitHub which app is asking.
+/// `RUMBO_GITHUB_CLIENT_ID` at build time points a build at another app.
+pub const CLIENT_ID: Option<&str> = match option_env!("RUMBO_GITHUB_CLIENT_ID") {
+    Some(id) => Some(id),
+    None => Some("Ov23liZawDMC647GbVIr"),
+};
 const SCOPES: &str = "repo read:org";
 /// Credential store service.
 const SERVICE: &str = "rumbo";
@@ -94,6 +98,14 @@ impl Connection {
         self.accounts.iter().find(|a| a.id() == id)
     }
 
+    /// A `gh` login for `login` that is not limited: an account already
+    /// connected through `gh`, so a token for it is not needed.
+    pub fn full_gh_login(&self, login: &str) -> Option<&Account> {
+        self.accounts
+            .iter()
+            .find(|a| a.via == Via::Gh && !a.limited && a.login.eq_ignore_ascii_case(login))
+    }
+
     /// The account with `id` (the last one used) when it is still
     /// connected, else the first.
     pub fn preferred(&self, id: Option<&str>) -> Option<&Account> {
@@ -131,8 +143,10 @@ pub struct RepoInfo {
 /// Whose repositories to list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owner {
-    /// The person's own and the ones they collaborate on.
+    /// The person's own repositories.
     Me,
+    /// Other people's repositories the person was invited to.
+    Shared,
     Org(String),
 }
 
@@ -146,6 +160,8 @@ pub enum AccountError {
     Store(String),
     /// The person did not allow access, or the code expired.
     Denied,
+    /// Creating a repository: the owner already has one with that name.
+    NameTaken,
     Other(String),
 }
 
@@ -154,6 +170,7 @@ impl std::fmt::Display for AccountError {
         match self {
             AccountError::Unauthorized => f.write_str("unauthorized"),
             AccountError::Denied => f.write_str("denied"),
+            AccountError::NameTaken => f.write_str("name already exists"),
             AccountError::Network(e) | AccountError::Store(e) | AccountError::Other(e) => {
                 f.write_str(e)
             }
@@ -212,14 +229,27 @@ pub fn connection_with(
     }
     if let Some(store) = store {
         for login in logins {
-            if let Some(token) = store.get(&token_key(login)) {
-                accounts.push(Account {
-                    login: login.clone(),
-                    via: Via::Token(token),
-                    limited: false,
-                    active: false,
-                });
+            let Some(token) = store.get(&token_key(login)) else {
+                continue;
+            };
+            // One entry per GitHub account: `gh`'s login wins, unless it is
+            // a limited one (then Rumbo's token sees more).
+            match accounts
+                .iter()
+                .position(|a| a.via == Via::Gh && a.login.eq_ignore_ascii_case(login))
+            {
+                Some(i) if !accounts[i].limited => continue,
+                Some(i) => {
+                    accounts.remove(i);
+                }
+                None => {}
             }
+            accounts.push(Account {
+                login: login.clone(),
+                via: Via::Token(token),
+                limited: false,
+                active: false,
+            });
         }
     }
     Connection {
@@ -483,7 +513,7 @@ pub struct DeviceCode {
     expires_in: u64,
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     ureq::Agent::config_builder()
         .tls_config(
@@ -647,6 +677,52 @@ pub(crate) fn api_page(account: &Account, path: &str) -> Result<Vec<Value>, Acco
     }
 }
 
+/// One object from the API (`repos/OWNER/NAME`, say).
+pub(crate) fn api_object(account: &Account, path: &str) -> Result<Value, AccountError> {
+    match &account.via {
+        Via::Gh => gh_api(
+            account,
+            &Runner::from_env(),
+            &["api".to_string(), path.to_string()],
+        )?
+        .into_iter()
+        .next()
+        .ok_or_else(|| AccountError::Other(format!("{path}: empty answer"))),
+        Via::Token(token) => http_get(token, &format!("{API}/{path}")).map(|(v, _)| v),
+    }
+}
+
+/// The token of `account`, for one `git` run (see [`crate::git_auth`]):
+/// Rumbo's own, or the one `gh` keeps for that login, read now and never
+/// kept.
+pub(crate) fn token_of(account: &Account) -> Result<String, AccountError> {
+    match &account.via {
+        Via::Token(token) => Ok(token.clone()),
+        Via::Gh => {
+            let out = Runner::from_env()
+                .run(
+                    Kind::GitHub,
+                    &work_dir(),
+                    &[
+                        "auth",
+                        "token",
+                        "--hostname",
+                        HOST,
+                        "--user",
+                        &account.login,
+                    ]
+                    .map(String::from),
+                )
+                .map_err(AccountError::Other)?;
+            let token = out.stdout.trim().to_string();
+            if !out.success || token.is_empty() {
+                return Err(AccountError::Unauthorized);
+            }
+            Ok(token)
+        }
+    }
+}
+
 /// Downloads a public file (an avatar picture) without any login.
 pub(crate) fn download(url: &str) -> Result<Vec<u8>, AccountError> {
     let mut response = agent().get(url).call().map_err(net)?;
@@ -717,13 +793,27 @@ fn repos_with(
     owner: &Owner,
 ) -> Result<Vec<RepoInfo>, AccountError> {
     let mut repos: Vec<RepoInfo> = match owner {
-        Owner::Me => api_list(
+        Owner::Me => api_list(account, runner, "user/repos?affiliation=owner&sort=pushed")?
+            .iter()
+            .filter_map(parse_repo)
+            .filter(|r| r.owner.eq_ignore_ascii_case(&account.login))
+            .collect(),
+        // Invited as a collaborator: other people's repositories (an
+        // organization's show under that organization).
+        Owner::Shared => api_list(
             account,
             runner,
-            "user/repos?affiliation=owner,collaborator&sort=pushed",
+            "user/repos?affiliation=collaborator&sort=pushed",
         )?
         .iter()
+        .filter(|v| {
+            v.get("owner")
+                .and_then(|o| o.get("type"))
+                .and_then(Value::as_str)
+                != Some("Organization")
+        })
         .filter_map(parse_repo)
+        .filter(|r| !r.owner.eq_ignore_ascii_case(&account.login))
         .collect(),
         Owner::Org(org) => {
             // The ones the person reaches as a member, plus the rest the
@@ -745,6 +835,96 @@ fn repos_with(
     };
     repos.sort_by_key(|r| std::cmp::Reverse(r.pushed));
     Ok(repos)
+}
+
+/// A repository to make on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRepo {
+    pub name: String,
+    pub description: String,
+    pub private: bool,
+}
+
+/// Creates an empty repository on GitHub, of the person (`Owner::Me`) or of
+/// one of their organizations, and returns it.
+pub fn create_repo(
+    account: &Account,
+    owner: &Owner,
+    repo: &NewRepo,
+) -> Result<RepoInfo, AccountError> {
+    create_repo_with(account, &Runner::from_env(), owner, repo)
+}
+
+fn create_repo_with(
+    account: &Account,
+    runner: &Runner,
+    owner: &Owner,
+    repo: &NewRepo,
+) -> Result<RepoInfo, AccountError> {
+    let path = match owner {
+        Owner::Org(org) => format!("orgs/{org}/repos"),
+        Owner::Me | Owner::Shared => "user/repos".to_string(),
+    };
+    let created = match &account.via {
+        Via::Gh => {
+            let mut args = vec![
+                "api".to_string(),
+                "--method".to_string(),
+                "POST".to_string(),
+                path,
+                "-f".to_string(),
+                format!("name={}", repo.name),
+                "-F".to_string(),
+                format!("private={}", repo.private),
+            ];
+            if !repo.description.is_empty() {
+                args.push("-f".to_string());
+                args.push(format!("description={}", repo.description));
+            }
+            gh_api(account, runner, &args).map_err(name_taken)?
+        }
+        Via::Token(token) => {
+            let body = serde_json::json!({
+                "name": repo.name,
+                "description": repo.description,
+                "private": repo.private,
+            });
+            vec![http_post(token, &format!("{API}/{path}"), &body)?]
+        }
+    };
+    created
+        .first()
+        .and_then(parse_repo)
+        .ok_or_else(|| AccountError::Other("GitHub did not return the new repository".into()))
+}
+
+/// GitHub's "name already exists on this account", in either form.
+fn name_taken(e: AccountError) -> AccountError {
+    match e {
+        AccountError::Other(text) if text.contains("already exists") => AccountError::NameTaken,
+        other => other,
+    }
+}
+
+/// POSTs JSON with the token and reads the JSON answer.
+fn http_post(token: &str, url: &str, body: &Value) -> Result<Value, AccountError> {
+    let mut response = agent()
+        .post(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("Content-Type", "application/json")
+        .send(body.to_string())
+        .map_err(net)?;
+    let status = response.status().as_u16();
+    let text = response.body_mut().read_to_string().map_err(net)?;
+    match status {
+        200..=299 => serde_json::from_str(&text).map_err(|e| AccountError::Other(e.to_string())),
+        401 => Err(AccountError::Unauthorized),
+        _ => Err(name_taken(AccountError::Other(format!(
+            "GitHub answered {status}: {text}"
+        )))),
+    }
 }
 
 pub fn parse_repo(v: &Value) -> Option<RepoInfo> {
@@ -933,10 +1113,15 @@ mod tests {
 
         let store = MemStore::default();
         keep_token(&store, "pasted", "t").unwrap();
+        // The same account through `gh` and a token shows once, as `gh`.
+        keep_token(&store, "Octo-Work", "t2").unwrap();
         let runner = Runner::Fake(dir.clone());
-        let c = connection_with(&runner, Some(&store), &["pasted".to_string()]);
+        let logins = ["pasted".to_string(), "Octo-Work".to_string()];
+        let c = connection_with(&runner, Some(&store), &logins);
         let ids: Vec<String> = c.accounts.iter().map(Account::id).collect();
         assert_eq!(ids, ["gh:octo-dev", "gh:octo-work", "token:pasted"]);
+        assert!(c.full_gh_login("OCTO-WORK").is_some());
+        assert!(c.full_gh_login("pasted").is_none());
         assert!(c.accounts[0].active);
         assert!(!c.accounts[1].active);
 
@@ -1010,6 +1195,60 @@ mod tests {
         let acme = repos_with(&account, &runner, &Owner::Org("acme".into())).unwrap();
         assert_eq!(acme.len(), 1);
         assert_eq!(acme[0].full_name, "acme/api");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn own_and_shared_repos_and_creating_one() {
+        let dir = fake_dir("create");
+        let gh = dir.join("gh");
+        std::fs::write(
+            gh.join("auth.json"),
+            r#"{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"octo"}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            gh.join("api-user-repos.json"),
+            r#"[{"full_name":"octo/own","name":"own","owner":{"login":"octo","type":"User"},
+                 "clone_url":"https://github.com/octo/own.git"},
+                {"full_name":"ana/shared","name":"shared","owner":{"login":"ana","type":"User"},
+                 "clone_url":"https://github.com/ana/shared.git"},
+                {"full_name":"acme/api","name":"api","owner":{"login":"acme","type":"Organization"},
+                 "clone_url":"https://github.com/acme/api.git"}]"#,
+        )
+        .unwrap();
+        let runner = Runner::Fake(dir.clone());
+        let account = connection_with(&runner, None, &[]).accounts[0].clone();
+        let names = |owner: Owner| -> Vec<String> {
+            repos_with(&account, &runner, &owner)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.full_name)
+                .collect()
+        };
+        assert_eq!(names(Owner::Me), ["octo/own"]);
+        assert_eq!(names(Owner::Shared), ["ana/shared"]);
+
+        let new = NewRepo {
+            name: "fresh".into(),
+            description: String::new(),
+            private: true,
+        };
+        let made = create_repo_with(&account, &runner, &Owner::Org("acme".into()), &new).unwrap();
+        assert_eq!(made.full_name, "acme/fresh");
+        assert!(made.private);
+        let log = std::fs::read_to_string(gh.join("created.log")).unwrap();
+        assert!(log.contains("orgs/acme/repos") && log.contains("private=true"));
+
+        std::fs::write(
+            gh.join("create-error.txt"),
+            "gh: name already exists on this account (HTTP 422)",
+        )
+        .unwrap();
+        assert_eq!(
+            create_repo_with(&account, &runner, &Owner::Me, &new),
+            Err(AccountError::NameTaken)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

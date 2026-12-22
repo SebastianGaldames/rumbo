@@ -541,7 +541,7 @@ impl ChangesPanel {
                 .into_any_element()
         };
         let body = match &self.file_view {
-            FileView::None | FileView::Loading => message(t(cx, "loading")),
+            FileView::None | FileView::Loading => crate::skeletons::lines(10),
             FileView::Message(m) => message(m.clone()),
             FileView::Edit(e) => match &e.editor {
                 Some(editor) => div()
@@ -556,7 +556,7 @@ impl ChangesPanel {
                             .xsmall(),
                     )
                     .into_any_element(),
-                None => message(t(cx, "loading")),
+                None => crate::skeletons::lines(10),
             },
             FileView::Read { rows, note } => {
                 let rows = rows.clone();

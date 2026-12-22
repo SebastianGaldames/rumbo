@@ -26,6 +26,17 @@ Los instaladores de cada versión están en la página de [Releases](https://git
 
 Rumbo necesita tener [Git](https://git-scm.com/downloads) instalado. Los instaladores todavía no están firmados, así que el sistema avisa la primera vez: en Windows elige "Más información" y "Ejecutar de todas formas"; en macOS haz clic derecho sobre Rumbo en Aplicaciones y elige "Abrir".
 
+## Cuentas de GitHub
+
+"Clonar" puede listar tus repositorios de GitHub y los de tus organizaciones. Conecta una o más cuentas (una personal y una del trabajo, por ejemplo) y cambia entre ellas en la lista:
+
+- Con [GitHub CLI](https://cli.github.com) (`gh`) instalado, Rumbo usa todas las cuentas con las que `gh` tiene sesión y no guarda nada. Las cuentas que agregues desde Rumbo quedan en `gh`; se quitan con `gh auth logout --user <cuenta>`.
+- Sin `gh`, inicia sesión desde el navegador o pega un token personal. El token de cada cuenta se guarda solo en el almacén seguro del sistema (Administrador de credenciales de Windows, Llavero de macOS, Secret Service), y "Desconectar" lo borra.
+
+Los pull requests usan la cuenta activa de `gh`. Cuando un repositorio es de otra de tus cuentas de `gh`, Rumbo ofrece cambiar `gh` a esa (después de preguntar, porque eso cambia `gh` en todas partes).
+
+Traer, bajar, subir y clonar pasan por tu propio git. En un repositorio de github.com por HTTPS, Rumbo hace que git inicie sesión con la cuenta conectada que corresponde, así que puedes trabajar en repositorios de distintas cuentas sin cambiarte: la cuenta con el nombre del dueño del repositorio o, si no, la primera que según GitHub puede escribir en él. Su token va solo a esa ejecución de git (nunca a tu configuración de git, a tu almacén de credenciales ni a la línea de comandos). Si ninguna cuenta conectada sirve, o GitHub la rechaza, git usa tus propias credenciales como siempre. Las direcciones SSH, y las HTTPS con un usuario escrito (`https://yo@github.com/...`), quedan a tu propia configuración.
+
 ## Ejecutar desde el código
 
 Necesitas [Rust](https://rustup.rs) (la última versión estable) y Git. En Linux, también las bibliotecas que aparecen en [el flujo de CI](.github/workflows/ci.yml).

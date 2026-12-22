@@ -267,6 +267,36 @@ fn fake(
         [i, "diff", ..] if *i == item => {
             ok(read(&format!("{prefix}-diff-{number}.diff")).unwrap_or_default())
         }
+        // Creating a repository on GitHub: logged like `create`, answered
+        // with the new repository (`orgs/ORG/repos` or `user/repos`).
+        ["api", "--method", "POST", path, rest @ ..] if kind == Kind::GitHub => {
+            if let Some(err) = read("create-error.txt") {
+                return Ok(fail(&err));
+            }
+            let log = base.join("created.log");
+            let before = std::fs::read_to_string(&log).unwrap_or_default();
+            let line = serde_json::to_string(args).unwrap_or_default();
+            std::fs::write(&log, format!("{before}{line}\n")).map_err(|e| e.to_string())?;
+            let field = |key: &str| {
+                rest.iter()
+                    .find_map(|a| a.strip_prefix(&format!("{key}=")))
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let owner = path
+                .strip_prefix("orgs/")
+                .and_then(|p| p.split('/').next())
+                .unwrap_or("octo");
+            let name = field("name");
+            ok(serde_json::json!({
+                "full_name": format!("{owner}/{name}"),
+                "name": name,
+                "owner": {"login": owner},
+                "private": field("private") == "true",
+                "clone_url": format!("https://github.com/{owner}/{name}.git"),
+            })
+            .to_string())
+        }
         // The GitHub account lists: `api-user-repos.json` for
         // `gh api --paginate user/repos?...` (the query is left out).
         ["api", "--paginate", path, ..] if kind == Kind::GitHub => {

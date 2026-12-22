@@ -364,12 +364,7 @@ impl Render for ComparePanel {
                 .text_color(muted_fg)
                 .child(t(cx, "compare-pick-both"))
                 .into_any_element(),
-            State::Loading => div()
-                .px_4()
-                .text_sm()
-                .text_color(muted_fg)
-                .child(t(cx, "loading"))
-                .into_any_element(),
+            State::Loading => crate::skeletons::list(5),
             State::Failed(e) => div()
                 .px_4()
                 .text_sm()

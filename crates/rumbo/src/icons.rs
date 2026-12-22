@@ -27,7 +27,16 @@ icon_assets!(
         GitBranchPlus,
         Archive,
         ArchiveRestore,
-        Trash
+        Trash,
+        Building2,
+        Users,
+        Globe,
+        KeyRound,
+        Monitor,
+        SquareKanban,
+        SquareTerminal,
+        RotateCw,
+        CloudDownload
     ]
 );
 
@@ -96,3 +105,12 @@ pub const NEW_BRANCH: IconName = IconName::GitBranchPlus;
 pub const STASH: IconName = IconName::Archive;
 pub const POP: IconName = IconName::ArchiveRestore;
 pub const DISCARD_ALL: IconName = IconName::Trash;
+pub const ORG: IconName = IconName::Building2;
+pub const SHARED: IconName = IconName::Users;
+pub const BROWSER: IconName = IconName::Globe;
+pub const TOKEN: IconName = IconName::KeyRound;
+pub const SYSTEM_THEME: IconName = IconName::Monitor;
+pub const TASKS: IconName = IconName::SquareKanban;
+pub const TERMINAL: IconName = IconName::SquareTerminal;
+pub const RELOAD: IconName = IconName::RotateCw;
+pub const FETCH: IconName = IconName::CloudDownload;

@@ -44,14 +44,17 @@ pub(crate) struct Run<'a> {
     /// Never open an editor: keep the message git prepared (merge and
     /// rebase).
     pub no_editor: bool,
+    /// Sign in to github.com with this account (see [`crate::git_auth`]).
+    pub auth: Option<&'a crate::git_auth::GitAuth>,
 }
 
 fn command(repo: &Path, args: &[&str], run: &Run<'_>) -> Command {
     let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(repo)
-        .args(["-c", "core.quotepath=false"])
-        .args(args)
+    cmd.arg("-C").arg(repo).args(["-c", "core.quotepath=false"]);
+    if let Some(auth) = run.auth {
+        auth.apply(&mut cmd);
+    }
+    cmd.args(args)
         .stdin(if run.stdin.is_some() {
             Stdio::piped()
         } else {
@@ -139,14 +142,17 @@ pub(crate) fn run_en(repo: &Path, args: &[&str]) -> Result<String, Error> {
 /// prints on standard error as it goes (git redraws progress lines with a
 /// carriage return; each redraw is reported). The returned output keeps only
 /// the final version of each line.
-pub(crate) fn run_progress(
+/// Signed in to github.com as `auth` when given (see [`crate::git_auth`]).
+pub(crate) fn run_progress_as(
     repo: &Path,
     args: &[&str],
+    auth: Option<&crate::git_auth::GitAuth>,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<Output, Error> {
     use std::io::Read as _;
     let run = Run {
         english: true,
+        auth,
         ..Run::default()
     };
     let mut child = command(repo, args, &run)

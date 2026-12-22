@@ -219,7 +219,7 @@ impl DetailPanel {
         let theme = cx.theme();
         let title = match &self.content {
             Content::Commit(d) => d.message.lines().next().unwrap_or_default().to_string(),
-            Content::Loading => t(cx, "loading"),
+            Content::Loading => String::new(),
             Content::Failed(_) => String::new(),
         };
         h_flex()
@@ -447,7 +447,7 @@ impl DetailPanel {
             .cloned();
         match &self.diff {
             DiffState::None => message(t(cx, "pick-file")),
-            DiffState::Loading => message(t(cx, "loading")),
+            DiffState::Loading => crate::skeletons::lines(10),
             DiffState::Binary => message(t(cx, "diff-binary")),
             DiffState::TooLarge(n) => message(ta(
                 cx,
@@ -637,7 +637,7 @@ impl Render for DetailPanel {
             .track_focus(&self.focus)
             .child(self.render_header(cx));
         match self.content.clone() {
-            Content::Loading => {}
+            Content::Loading => panel = panel.child(crate::skeletons::lines(6)),
             Content::Failed(e) => {
                 panel = panel.child(div().px_4().text_sm().text_color(danger).child(e));
             }

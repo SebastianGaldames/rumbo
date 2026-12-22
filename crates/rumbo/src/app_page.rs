@@ -9,7 +9,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::github_picker::GithubPicker;
-use crate::state::t;
+use crate::jira_account::JiraAccountView;
+use crate::settings_view::{SettingsView, TaskSettings};
+use crate::state::{settings, t, ta};
 use crate::theme::base_blue;
 use crate::workspace::Workspace;
 
@@ -17,6 +19,8 @@ use crate::workspace::Workspace;
 pub enum Section {
     Accounts,
     Settings,
+    /// The connected Jira site's options (only with one connected).
+    Jira,
     About,
 }
 
@@ -31,7 +35,11 @@ pub struct AppPage {
     section: Section,
     workspace: WeakEntity<Workspace>,
     /// Made when the accounts are first shown (it looks for them).
-    accounts: Option<Entity<GithubPicker>>,
+    accounts: Option<(Entity<GithubPicker>, Entity<JiraAccountView>)>,
+    /// Made when the settings are first shown.
+    settings: Option<Entity<SettingsView>>,
+    /// Made when a task tool's section is first shown.
+    tasks: Option<Entity<TaskSettings>>,
     focus: FocusHandle,
 }
 
@@ -46,6 +54,8 @@ impl AppPage {
             section,
             workspace,
             accounts: None,
+            settings: None,
+            tasks: None,
             focus: cx.focus_handle(),
         };
         this.show(section, window, cx);
@@ -59,7 +69,17 @@ impl AppPage {
     pub fn show(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
         if section == Section::Accounts && self.accounts.is_none() {
-            self.accounts = Some(cx.new(|cx| GithubPicker::manage(window, cx)));
+            self.accounts = Some((
+                cx.new(|cx| GithubPicker::manage(window, cx)),
+                cx.new(|cx| JiraAccountView::new(window, cx)),
+            ));
+        }
+        if section == Section::Settings && self.settings.is_none() {
+            let workspace = self.workspace.clone();
+            self.settings = Some(cx.new(|_| SettingsView::new(workspace)));
+        }
+        if section == Section::Jira && self.tasks.is_none() {
+            self.tasks = Some(cx.new(|cx| TaskSettings::new(window, cx)));
         }
         cx.notify();
     }
@@ -67,7 +87,7 @@ impl AppPage {
     fn nav_item(
         &self,
         id: &'static str,
-        icon: IconName,
+        icon: impl Into<Icon>,
         label: String,
         selected: bool,
         cx: &Context<Self>,
@@ -91,7 +111,7 @@ impl AppPage {
             .when(!selected, |d| {
                 d.text_color(muted_fg).hover(move |s| s.bg(hover))
             })
-            .child(Icon::new(icon).small().text_color(if selected {
+            .child(icon.into().small().text_color(if selected {
                 base_blue(dark)
             } else {
                 muted_fg
@@ -102,7 +122,7 @@ impl AppPage {
     fn section_button(
         &self,
         id: &'static str,
-        icon: IconName,
+        icon: impl Into<Icon>,
         label: &str,
         section: Section,
         cx: &Context<Self>,
@@ -112,25 +132,99 @@ impl AppPage {
     }
 }
 
+/// A titled part of a section (GitHub, Jira).
+fn group(title: &'static str, body: impl IntoElement) -> impl IntoElement {
+    v_flex()
+        .gap_2()
+        .child(
+            div()
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(body)
+}
+
 impl Render for AppPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (bg, sidebar, border) = (theme.background, theme.sidebar, theme.border);
+        let jira = settings(cx).jira.clone();
+        // The Jira section goes away when the site is disconnected.
+        if self.section == Section::Jira && jira.is_none() {
+            self.section = Section::Accounts;
+        }
+        let about = self.section == Section::About;
         let (title, body): (String, AnyElement) = match self.section {
             Section::Accounts => (
                 t(cx, "menu-accounts"),
-                self.accounts
-                    .clone()
-                    .map_or_else(|| div().into_any_element(), |a| a.into_any_element()),
+                match self.accounts.clone() {
+                    Some((github, jira)) => v_flex()
+                        .gap_6()
+                        .child(group("GitHub", github))
+                        .child(group("Jira", jira))
+                        .into_any_element(),
+                    None => div().into_any_element(),
+                },
             ),
             Section::Settings => (
                 t(cx, "settings-title"),
-                crate::settings_view::body(&self.workspace, cx).into_any_element(),
+                match self.settings.clone() {
+                    Some(view) => view.into_any_element(),
+                    None => div().into_any_element(),
+                },
+            ),
+            Section::Jira => (
+                "Jira".to_string(),
+                v_flex()
+                    .gap_6()
+                    .children(jira.as_ref().map(|j| {
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(ta(
+                                cx,
+                                "jira-section-connected",
+                                [
+                                    ("site", j.site.clone().into()),
+                                    ("name", j.name.clone().into()),
+                                ],
+                            ))
+                    }))
+                    .children(self.tasks.clone())
+                    .into_any_element(),
             ),
             Section::About => (
                 t(cx, "about-title"),
                 crate::about::body(cx).into_any_element(),
             ),
+        };
+        // About is a card of its own (icon, name, version): in the middle
+        // of the page, without the section title.
+        let content: AnyElement = if about {
+            v_flex()
+                .size_full()
+                .min_h(px(360.0))
+                .items_center()
+                .justify_center()
+                .p_8()
+                .child(body)
+                .into_any_element()
+        } else {
+            v_flex()
+                .w_full()
+                .max_w(px(640.0))
+                .px_8()
+                .py_6()
+                .gap_5()
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(body)
+                .into_any_element()
         };
         let nav = v_flex()
             .flex_none()
@@ -166,6 +260,15 @@ impl Render for AppPage {
                 Section::Settings,
                 cx,
             ))
+            .when(jira.is_some(), |d| {
+                d.child(self.section_button(
+                    "nav-jira",
+                    Icon::new(crate::icons::TASKS),
+                    "jira-section",
+                    Section::Jira,
+                    cx,
+                ))
+            })
             .child(self.section_button(
                 "nav-about",
                 IconName::Info,
@@ -202,21 +305,7 @@ impl Render for AppPage {
                     .flex_1()
                     .h_full()
                     .overflow_y_scrollbar()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(640.0))
-                            .px_8()
-                            .py_6()
-                            .gap_5()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(body),
-                    ),
+                    .child(content),
             )
     }
 }

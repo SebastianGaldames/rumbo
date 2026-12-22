@@ -31,7 +31,6 @@ project-repo-count = { $count ->
 }
 opened-ago = abierto { $when }
 no-repos-found = No se encontraron repositorios en esta carpeta ni dos niveles más abajo.
-reading = Leyendo…
 
 ## Columna izquierda
 section-changes = Cambios
@@ -68,7 +67,6 @@ detail-date = Fecha
 detail-commit = Commit
 detail-parents = Padres
 detail-files = Archivos
-loading = Cargando…
 pick-file = Elige un archivo para ver qué cambió.
 diff-binary = Archivo binario: no hay texto que comparar.
 diff-too-large = Demasiado grande para comparar ({ $size } MB).
@@ -94,6 +92,17 @@ summary-remote = Remoto
 summary-changes = Cambios
 summary-ahead-behind = { $ahead } adelante · { $behind } atrás
 summary-on-base = en main
+summary-remove = Quitar de la lista
+summary-close = Cerrar
+summary-close-tip = Cerrar esta carpeta y todas sus pestañas
+summary-close-loose-tip = Cerrar los repositorios sin carpeta y sus pestañas
+summary-terminal = Terminal
+summary-reload = Actualizar
+summary-reload-tip = Volver a leer el estado de cada repositorio, sin conectarse al remoto
+summary-empty = No hay repositorios en la lista. Ábrelos desde «+» y aparecerán aquí.
+open-terminal-repo = Abrir una terminal en este repositorio
+open-terminal-folder = Abrir una terminal en la carpeta del proyecto
+terminal-failed = No se pudo abrir una terminal: { $error }
 fetch-all = Traer todo
 
 ## Errores y estados vacíos
@@ -355,7 +364,7 @@ toolbar-stash-tip = Guardar aparte tus cambios sin commit en un stash
 toolbar-pop = Pop
 toolbar-pop-tip = Aplicar y borrar el último stash: { $message }
 toolbar-pop-none = No hay stashes para recuperar
-fetch-all-tip = Traer todos los repos del proyecto
+fetch-all-tip = Traer lo nuevo del remoto en todos los repositorios (fetch)
 busy-fetch = Trayendo…
 busy-pull = Bajando…
 busy-push = Subiendo…
@@ -747,20 +756,17 @@ gh-connect-why = Conéctate con GitHub para ver tus repositorios y los de tus or
 gh-connect = Conectar con GitHub
 gh-connect-gh-tip = Usa GitHub CLI (gh): la sesión queda en gh y Rumbo no guarda nada.
 gh-connect-browser-tip = Inicia sesión en GitHub desde el navegador.
-gh-no-gh = Con GitHub CLI (gh) instalado, Rumbo usa su sesión y no guarda nada.
-gh-token-label = O usa un token personal
+gh-no-gh = Necesita GitHub CLI (gh) instalado. Instálalo desde cli.github.com o usa un token.
 gh-token-placeholder = ghp_… o github_pat_…
 gh-token-use = Conectar
 gh-token-note = Se guarda solo en el almacén seguro del sistema.
 gh-token-create = Crear un token
-gh-waiting-steps = Copia este código y pégalo en GitHub para autorizar la conexión:
-gh-open-github = Copiar y abrir GitHub
+gh-waiting-steps = Ya copiamos este código y abrimos GitHub en tu navegador. Pégalo ahí y autoriza:
+gh-open-github = Abrir GitHub
 gh-waiting = Esperando que autorices en el navegador…
-gh-connected-as = Conectado como { $login } ({ $via })
 gh-via-gh = con gh
 gh-via-token = con token
 gh-disconnect = Desconectar
-gh-owner-me = Mis repos ({ $login })
 gh-filter = Filtrar repositorios
 gh-no-repos = No hay repositorios aquí.
 gh-no-match = Ningún repositorio coincide con el filtro.
@@ -799,3 +805,102 @@ accounts-why = Las cuentas de GitHub que Rumbo puede usar para listar tus reposi
 accounts-in-use = En uso
 accounts-use = Usar
 accounts-use-tip = Usar esta cuenta para listar repositorios y mostrar las fotos de los autores
+
+## Jira y tareas
+jira-connect-why = Conecta tu sitio de Jira Cloud para ver tus tarjetas y crear ramas desde ellas.
+jira-site = Sitio
+jira-site-placeholder = miempresa.atlassian.net
+jira-email = Correo de tu cuenta de Atlassian
+jira-email-placeholder = tu@empresa.com
+jira-token = Token de API
+jira-token-placeholder = Pega el token
+jira-token-note = Se guarda solo en el almacén seguro del sistema.
+jira-connect = Conectar con Jira
+jira-open-site = Abrir Jira
+jira-disconnect-tip = Olvidar el token de este sitio (Jira lo mantiene hasta que lo revoques allí)
+jira-error-unauthorized = Jira no aceptó ese correo y token. Revisa que el token esté completo y sea de ese correo.
+jira-error-network = No se pudo llegar a Jira. Revisa tu conexión a internet.
+jira-error-site = Ese sitio no existe. Revisa su nombre (lo que va antes de .atlassian.net).
+jira-error-site-format = Escribe el sitio como aparece en tu navegador, por ejemplo miempresa.atlassian.net.
+jira-error-missing = Completa el correo y el token.
+jira-error-other = No se pudo usar Jira en este momento. Inténtalo de nuevo en un rato.
+settings-tasks = Ramas desde tareas
+settings-branch-format-hint = Usa { $key } para la clave de la tarjeta y { $title } para su título.
+settings-branch-example-title = Arreglar el inicio de sesión
+
+# Start screen cards, clone and create on GitHub.
+gh-error-name-taken = Ya hay un repositorio con ese nombre en esa cuenta u organización de GitHub. Elige otro nombre.
+gh-way-gh = Con GitHub en el navegador
+gh-way-gh-why = Rumbo te muestra un código: lo copias, lo pegas en github.com y autorizas. La sesión queda en GitHub CLI (gh), que también sirve para los pull requests; Rumbo no guarda nada.
+gh-way-gh-go = Iniciar sesión en el navegador
+gh-way-browser = En el navegador, sin gh
+gh-way-browser-why = Autorizas a Rumbo en github.com, sin gh. El acceso se guarda solo en el almacén seguro del sistema.
+gh-way-browser-off = No está disponible en esta versión de Rumbo. Usa gh o un token.
+gh-way-browser-go = Iniciar sesión sin gh
+gh-way-token = Con un token personal
+gh-owner-mine = Míos
+gh-owner-shared = Compartidos conmigo
+gh-no-orgs = Ninguna
+gh-side-accounts = Cuentas
+gh-side-repos-of = Repos de { $login }
+gh-side-orgs = Organizaciones
+create-only-here = Solo en este equipo
+create-on-github = También en GitHub
+create-github-none = No hay ninguna cuenta de GitHub conectada. Conecta una para crear el repositorio también allí.
+create-owner = Dueño en GitHub
+create-owner-personal = { $login } (personal)
+create-visibility = Visibilidad
+create-private = Privado
+create-public = Público
+create-description = Descripción (opcional)
+create-description-placeholder = Para qué es este repositorio
+create-local-failed = Se creó { $repo } en GitHub, pero no se pudo crear la carpeta aquí: { $error } Puedes clonarlo desde «Clonar».
+gh-already-gh = { $login } ya estaba conectada con GitHub CLI (gh), así que Rumbo sigue usando esa sesión y no guardó otra.
+gh-waiting-code = Pidiendo un código a GitHub…
+gh-copy-code = Copiar código
+settings-theme-about = «Sistema» sigue el modo claro u oscuro de tu equipo.
+settings-language-about = El idioma de Rumbo. Cambia al instante.
+settings-tasks-about = Cuando creas una rama desde una tarjeta de Jira, Rumbo le pone el nombre con este formato. Elige uno; no hace falta escribir nada.
+settings-branch-key-title = Clave y título
+settings-branch-feature = Con «feature/»
+settings-branch-key = Solo la clave
+settings-branch-custom = Personalizado
+jira-section = Jira
+jira-section-connected = Conectado a { $site } como { $name }. La cuenta se administra en Cuentas.
+
+# Rewriting history: reset and squash.
+
+reset-hard = Descartar todo
+reset-hard-title = ¿Descartar todo?
+reset-hard-body = Se pierden los cambios de esos commits y todos los cambios sin guardar de la carpeta. No se puede deshacer desde Rumbo.
+reset-done = La rama ahora está en { $commit }.
+reset-already-here = La rama ya está en este commit.
+rewrite-published = Ojo: { $count ->
+        [one] 1 de estos commits ya está
+       *[other] { $count } de estos commits ya están
+    } en el remoto. Después, subir la rama será rechazado porque habría que forzar la subida, y Rumbo nunca la fuerza. Hazlo solo si esos commits no se han compartido.
+error-title-reset = No se pudo mover la rama
+squash-title = Juntar { $count } commits en uno
+squash-message = Mensaje del commit nuevo (son los mensajes de los { $count } commits; edítalo como quieras)
+squash-ok = Juntar
+squash-done = Commits juntados en uno.
+squash-staged = Tienes cambios preparados: quedarían dentro del commit juntado. Haz commit de ellos o quítalos de preparados primero.
+error-title-squash = No se pudieron juntar los commits
+stash-waiting = { $count ->
+    [one] Hay 1 cambio guardado en el stash.
+   *[other] Hay { $count } cambios guardados en el stash.
+}
+reset-menu = Reset de { $branch } a este commit
+reset-soft-menu = Soft: mantener los cambios preparados
+reset-mixed-menu = Mixed: mantener los cambios sin preparar
+reset-hard-menu = Hard: descartar todos los cambios…
+reset-confirm-title = ¿Mover la rama?
+reset-confirm = Mover
+squash-marked = Juntar { $count } commits (squash)…
+squash-hint = Juntar commits: márcalos con Ctrl o Shift + clic
+squash-not-in-a-row = Los commits marcados tienen que ir seguidos, sin otros commits entre medio.
+squash-body = Los { $count } commits marcados de { $branch } quedarán como uno solo, con los mismos cambios. Los commits de después se vuelven a poner encima, sin cambios, y tus cambios sin guardar no se tocan.
+squash-only-one = Marca al menos dos commits seguidos para juntarlos.
+squash-first = Uno de los commits marcados es el primero del repositorio: no se puede juntar desde ahí.
+squash-not-on-branch = Los commits marcados tienen que estar en la rama actual. Cámbiate a su rama para juntarlos.
+squash-merges = Hay una mezcla (merge) entre los commits marcados o después de ellos. Por ahora solo se puede juntar en una historia sin mezclas.

@@ -22,6 +22,17 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// A Jira Cloud site and the email its API token belongs to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JiraAccount {
+    /// Base address, such as `https://acme.atlassian.net`.
+    pub site: String,
+    pub email: String,
+    /// The person's name in Jira, to show who is connected.
+    pub name: String,
+}
+
 /// A group of repositories that belong together, e.g. `api`, `web` and
 /// `mobile` of one product.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +45,43 @@ pub struct Project {
     pub repos: Vec<PathBuf>,
     /// When the project was last opened, as Unix seconds.
     pub last_opened: u64,
+}
+
+/// Tabs of one group open when Rumbo closed: a project's or the loose
+/// repositories'.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionGroup {
+    /// The project's folder; `None` for a project without one (see
+    /// `project_name`) and for the loose repositories.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_root: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    /// The repository tabs, in order.
+    pub repos: Vec<PathBuf>,
+    /// The loose repositories listed in their summary, open or not, in
+    /// order. Empty for a project (its list is the project's).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub listed: Vec<PathBuf>,
+    /// The tab showing; `None` is the project's summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<PathBuf>,
+}
+
+impl SessionGroup {
+    pub fn is_project(&self) -> bool {
+        self.project_root.is_some() || self.project_name.is_some()
+    }
+}
+
+/// What was open when Rumbo closed, to open it again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub groups: Vec<SessionGroup>,
+    /// The group showing.
+    pub active: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +100,17 @@ pub struct Settings {
     /// `token:LOGIN`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_last: Option<String>,
+    /// The Jira Cloud site connected with an API token, and whose. The
+    /// token lives in the system's credential store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jira: Option<JiraAccount>,
+    /// How a branch made from a task is named, with `{key}` and `{title}`;
+    /// `None` is Rumbo's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_format: Option<String>,
+    /// The projects and tabs open when Rumbo last closed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<Session>,
     /// Most recent first.
     pub recent_repos: Vec<PathBuf>,
     pub projects: Vec<Project>,
@@ -134,6 +193,16 @@ impl Settings {
                 self.projects.len() - 1
             }
         }
+    }
+
+    /// Index of the project opened from `root`, or named `name` when it has
+    /// no folder.
+    pub fn find_project(&self, root: Option<&Path>, name: Option<&str>) -> Option<usize> {
+        self.projects.iter().position(|p| match (root, &p.root) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => name == Some(p.name.as_str()),
+            _ => false,
+        })
     }
 
     /// Index of the first project that contains `repo`.
@@ -244,6 +313,23 @@ mod tests {
     }
 
     #[test]
+    fn jira_and_branch_format() {
+        let mut s = Settings::default();
+        let text = s.to_toml();
+        assert!(!text.contains("jira") && !text.contains("branch_format"));
+        s.jira = Some(JiraAccount {
+            site: "https://acme.atlassian.net".into(),
+            email: "ana@acme.com".into(),
+            name: "Ana".into(),
+        });
+        s.branch_format = Some("feature/{key}-{title}".into());
+        let text = s.to_toml();
+        assert!(text.contains("[jira]"));
+        assert!(!text.contains("token"));
+        assert_eq!(Settings::from_toml(&text).unwrap(), s);
+    }
+
+    #[test]
     fn github_accounts() {
         let mut s = Settings::default();
         assert!(!s.to_toml().contains("github"));
@@ -317,6 +403,43 @@ mod tests {
         assert_eq!(s.projects_by_recency(), [1, 0]);
         assert_eq!(s.project_of(&PathBuf::from("notes").join("api")), Some(1));
         assert_eq!(s.project_of(Path::new("elsewhere")), None);
+    }
+
+    #[test]
+    fn session_round_trip() {
+        let mut s = Settings::default();
+        assert!(!s.to_toml().contains("session"));
+        s.upsert_project(Project {
+            name: "Shop".into(),
+            root: Some(PathBuf::from("shop")),
+            repos: vec![PathBuf::from("shop/api")],
+            last_opened: 1,
+        });
+        s.session = Some(Session {
+            groups: vec![
+                SessionGroup {
+                    project_root: Some(PathBuf::from("shop")),
+                    project_name: None,
+                    repos: vec![PathBuf::from("shop/api")],
+                    listed: Vec::new(),
+                    active: None,
+                },
+                SessionGroup {
+                    repos: vec![PathBuf::from("notes")],
+                    listed: vec![PathBuf::from("notes"), PathBuf::from("blog")],
+                    active: Some(PathBuf::from("notes")),
+                    ..Default::default()
+                },
+            ],
+            active: 1,
+        });
+        let text = s.to_toml();
+        let back = Settings::from_toml(&text).unwrap();
+        assert_eq!(back, s);
+        let groups = &back.session.unwrap().groups;
+        assert!(groups[0].is_project() && !groups[1].is_project());
+        assert_eq!(s.find_project(Some(Path::new("shop")), None), Some(0));
+        assert_eq!(s.find_project(None, Some("Shop")), None);
     }
 
     #[test]

@@ -21,6 +21,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use rumbo_core::merge::InProgress;
 use rumbo_core::problem::Problem;
+use rumbo_core::rewrite::ResetMode;
 use rumbo_core::stash::Stash;
 use rumbo_core::sync::PullMode;
 use rumbo_core::watch::{Changes, RepoWatcher};
@@ -49,6 +50,8 @@ mod branch_col;
 mod pr_ops;
 #[path = "repo_ops.rs"]
 mod repo_ops;
+#[path = "rewrite_ops.rs"]
+mod rewrite_ops;
 #[path = "toolbar.rs"]
 mod toolbar;
 
@@ -223,6 +226,10 @@ pub struct RepoView {
     stashes: Rc<Vec<Stash>>,
     /// The stash shown in the right panel.
     selected_stash: Option<usize>,
+    /// Commits marked with Ctrl or Shift + click (ids), to join them.
+    marked: Vec<String>,
+    /// Where a Shift + click range starts.
+    mark_anchor: Option<String>,
     /// A merge, rebase... stopped half way.
     op_state: Option<InProgress>,
     /// Files with unresolved conflicts.
@@ -375,6 +382,8 @@ impl RepoView {
             busy: None,
             stashes: Rc::new(Vec::new()),
             selected_stash: None,
+            marked: Vec::new(),
+            mark_anchor: None,
             op_state: None,
             conflicted: Vec::new(),
             purpose: Purpose::Switch,
@@ -853,6 +862,60 @@ impl RepoView {
         if let Some(sel) = self.item_sel(&item) {
             self.select(sel, false, cx);
         }
+    }
+
+    /// The id of the commit an item shows, if it is a commit.
+    fn item_commit_id(&self, item: &ListItem) -> Option<String> {
+        let loaded = self.loaded.as_ref()?;
+        let c = match item {
+            ListItem::Row(r) => loaded.graph.commit_of[*r],
+            ListItem::Match(c) => *c,
+            _ => return None,
+        };
+        loaded.snap.commits.get(c as usize).map(|c| c.id.clone())
+    }
+
+    /// Ctrl + click toggles a commit's mark; Shift + click marks every
+    /// commit from the last one clicked. The clicked commit also shows in
+    /// the details. Returns false when the item is not a commit.
+    fn mark_item(&mut self, index: usize, range: bool, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.items.get(index).and_then(|i| self.item_commit_id(i)) else {
+            return false;
+        };
+        // The commit selected before counts as the first mark.
+        let selected = self
+            .selected_index()
+            .and_then(|s| self.items.get(s))
+            .and_then(|i| self.item_commit_id(i));
+        if self.marked.is_empty()
+            && let Some(s) = &selected
+        {
+            self.marked.push(s.clone());
+            self.mark_anchor = Some(s.clone());
+        }
+        let anchor_at = self.mark_anchor.as_ref().and_then(|a| {
+            self.items
+                .iter()
+                .position(|i| self.item_commit_id(i).as_deref() == Some(a.as_str()))
+        });
+        match (range, anchor_at) {
+            (true, Some(a)) => {
+                let (from, to) = (a.min(index), a.max(index));
+                self.marked = (from..=to)
+                    .filter_map(|k| self.items.get(k).and_then(|i| self.item_commit_id(i)))
+                    .collect();
+            }
+            _ => {
+                if let Some(at) = self.marked.iter().position(|m| *m == id) {
+                    self.marked.remove(at);
+                } else {
+                    self.marked.push(id.clone());
+                }
+                self.mark_anchor = Some(id);
+            }
+        }
+        self.select_item(index, cx);
+        true
     }
 
     fn expand(&mut self, fold_start: usize, cx: &mut Context<Self>) {
@@ -1474,7 +1537,8 @@ impl RepoView {
         weak: WeakEntity<Self>,
         r: Ref,
         current: Option<String>,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
         menu: PopupMenu,
     ) -> PopupMenu {
         let item = |label: &str| PopupMenuItem::new(t(cx, label));
@@ -1515,7 +1579,8 @@ impl RepoView {
                         .on_click(on(|this, r, _, cx| this.compare_with(Some(r.name), cx))),
                 )
         };
-        match r.kind {
+        let current_name = current.clone().unwrap_or_else(|| t(cx, "detached"));
+        let menu = match r.kind {
             RefKind::Local => menu
                 .item(
                     item("branch-switch")
@@ -1556,18 +1621,54 @@ impl RepoView {
                     item("tag-delete")
                         .on_click(on(|this, r, w, cx| this.delete_tag(r.name, w, cx))),
                 ),
-        }
+        };
+        // Moving the current branch to the commit this points to.
+        let target = r.target.clone();
+        Self::reset_submenu(weak, target, current_name, window, cx, menu.separator())
+    }
+
+    /// "Reset <branch> to this commit": soft, mixed or hard, in a submenu.
+    fn reset_submenu(
+        weak: WeakEntity<Self>,
+        id: String,
+        branch: String,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+        menu: PopupMenu,
+    ) -> PopupMenu {
+        let label = ta(cx, "reset-menu", [("branch", branch.into())]);
+        menu.submenu(label, window, cx, move |m, _, cx| {
+            let pick = |mode: ResetMode| {
+                let (weak, id) = (weak.clone(), id.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let id = id.clone();
+                    weak.update(cx, |this, cx| this.reset_with(id, mode, window, cx))
+                        .ok();
+                }
+            };
+            m.item(PopupMenuItem::new(t(cx, "reset-soft-menu")).on_click(pick(ResetMode::Soft)))
+                .item(
+                    PopupMenuItem::new(t(cx, "reset-mixed-menu")).on_click(pick(ResetMode::Mixed)),
+                )
+                .item(PopupMenuItem::new(t(cx, "reset-hard-menu")).on_click(pick(ResetMode::Hard)))
+        })
     }
 
     /// The context menu of a commit in the graph.
     fn commit_menu(
         weak: WeakEntity<Self>,
-        id: String,
-        label: String,
-        branches: Vec<String>,
-        cx: &App,
+        about: CommitMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
         mut menu: PopupMenu,
     ) -> PopupMenu {
+        let CommitMenu {
+            id,
+            label,
+            branches,
+            current,
+            marked,
+        } = about;
         {
             let (weak, id, label) = (weak.clone(), id.clone(), label.clone());
             menu = menu.item(PopupMenuItem::new(t(cx, "branch-create-here")).on_click(
@@ -1600,6 +1701,29 @@ impl RepoView {
                         .ok();
                 }));
             }
+        }
+        // Rewriting the current branch: reset to here, and joining the
+        // commits marked with Ctrl or Shift + click (this one among them).
+        {
+            let branch = current.unwrap_or_else(|| t(cx, "detached"));
+            menu = Self::reset_submenu(
+                weak.clone(),
+                id.clone(),
+                branch,
+                window,
+                cx,
+                menu.separator(),
+            );
+            menu = if marked.len() >= 2 && marked.contains(&id) {
+                let weak = weak.clone();
+                let label = crate::state::ta(cx, "squash-marked", [("count", marked.len().into())]);
+                menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    weak.update(cx, |this, cx| this.squash_marked(window, cx))
+                        .ok();
+                }))
+            } else {
+                menu.item(PopupMenuItem::new(t(cx, "squash-hint")).disabled(true))
+            };
         }
         menu.separator()
             .item(
@@ -1940,11 +2064,12 @@ impl RepoView {
         } else {
             self.branch_dnd(row, branch_col::BranchRef::of(r), color, cx)
         };
-        row.context_menu(move |menu, _, cx| {
+        row.context_menu(move |menu, window, cx| {
             Self::ref_menu(
                 weak.clone(),
                 menu_ref.clone(),
                 menu_current.clone(),
+                window,
                 cx,
                 menu,
             )
@@ -2335,13 +2460,39 @@ impl RepoView {
         let width = graph_width(graph.lanes_used);
         let current = snap.summary.current_branch.clone();
         let head = snap.summary.head.clone();
+        let current_branch = snap.summary.current_branch.clone();
+        let marked_ids = self.marked.clone();
         let strings = i18n(cx);
         let selected_index = self.selected_index();
         let base = snap.summary.base_branch.clone();
+        // With uncommitted changes, a dotted line runs from their row down
+        // to the current commit: its lane and the current commit's row.
+        let wip_until = items
+            .iter()
+            .any(|i| matches!(i, ListItem::Uncommitted))
+            .then(|| {
+                let c = head
+                    .as_deref()
+                    .and_then(|h| snap.commits.iter().position(|c| c.id == h))?;
+                let r = graph.row_of(c)?;
+                Some((graph.rows[r].lane, r))
+            })
+            .flatten();
         range
             .filter_map(|i| {
                 let item = items.get(i)?;
-                let selected = selected_index == Some(i);
+                let marked = match item {
+                    ListItem::Row(r) => snap
+                        .commits
+                        .get(graph.commit_of[*r] as usize)
+                        .is_some_and(|c| marked_ids.contains(&c.id)),
+                    ListItem::Match(c) => snap
+                        .commits
+                        .get(*c as usize)
+                        .is_some_and(|c| marked_ids.contains(&c.id)),
+                    _ => false,
+                };
+                let selected = selected_index == Some(i) || marked;
                 let row = h_flex()
                     .id(("item", i))
                     .w_full()
@@ -2352,8 +2503,17 @@ impl RepoView {
                     .cursor_pointer()
                     .when(selected, |d| d.bg(active))
                     .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         window.focus(&this.focus, cx);
+                        // Ctrl (Cmd) or Shift + click marks commits to join.
+                        let m = e.modifiers();
+                        if (m.shift || m.control || m.platform) && this.mark_item(i, m.shift, cx) {
+                            return;
+                        }
+                        if !this.marked.is_empty() {
+                            this.marked.clear();
+                            this.mark_anchor = None;
+                        }
                         this.select_item(i, cx);
                     }));
                 Some(match item {
@@ -2364,8 +2524,8 @@ impl RepoView {
                             .and_then(|c| graph.row_of(c))
                             .map_or(0, |r| graph.rows[r].lane);
                         let color = pending(dark);
-                        row.child(empty_labels())
-                            .child(graph_paint::node_cell(lane, color, true, width, bg))
+                        let stashed = self.stashes.len();
+                        row.child(graph_lead(graph_paint::wip_cell(lane, color, width, bg)))
                             .child(
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
@@ -2376,12 +2536,32 @@ impl RepoView {
                                         [("count", self.changes.len().into())],
                                     )),
                             )
+                            .when(stashed > 0, |d| {
+                                let tip = ta(cx, "stash-waiting", [("count", stashed.into())]);
+                                d.child(
+                                    h_flex()
+                                        .id("wip-stash")
+                                        .flex_none()
+                                        .gap_1()
+                                        .px_1p5()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(border)
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .child(Icon::new(crate::icons::STASH).xsmall())
+                                        .child(stashed.to_string())
+                                        .tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                                .build(window, cx)
+                                        }),
+                                )
+                            })
                             .into_any_element()
                     }
                     ListItem::Fold(range) => {
                         let first = &graph.rows[range.start];
-                        row.child(empty_labels())
-                            .child(graph_paint::fold_cell(first, width, dark))
+                        row.child(graph_lead(graph_paint::fold_cell(first, width, dark)))
                             .child(
                                 h_flex()
                                     .gap_1()
@@ -2432,6 +2612,13 @@ impl RepoView {
                                     head: is_head,
                                     merge: commit.parents.len() > 1,
                                     connector,
+                                    wip: wip_until.filter(|&(_, end)| r <= end).map(
+                                        |(lane, end)| graph_paint::Wip {
+                                            lane,
+                                            color: pending(dark),
+                                            ends_here: r == end,
+                                        },
+                                    ),
                                     author: Some(graph_paint::Author {
                                         picture: self
                                             .avatars
@@ -2480,6 +2667,8 @@ impl RepoView {
                             })
                             .map(|r| r.name.clone())
                             .collect();
+                        let menu_current = current_branch.clone();
+                        let menu_marked = marked_ids.clone();
                         let (menu_id, menu_label) = (
                             commit.id.clone(),
                             format!("{} {}", commit.short_id(), commit.subject),
@@ -2513,12 +2702,17 @@ impl RepoView {
                                     .text_color(muted_fg)
                                     .child(strings.ago(commit.time)),
                             )
-                            .context_menu(move |menu, _, cx| {
+                            .context_menu(move |menu, window, cx| {
                                 Self::commit_menu(
                                     weak.clone(),
-                                    menu_id.clone(),
-                                    menu_label.clone(),
-                                    branches_here.clone(),
+                                    CommitMenu {
+                                        id: menu_id.clone(),
+                                        label: menu_label.clone(),
+                                        branches: branches_here.clone(),
+                                        current: menu_current.clone(),
+                                        marked: menu_marked.clone(),
+                                    },
+                                    window,
                                     cx,
                                     menu,
                                 )
@@ -2595,13 +2789,7 @@ impl RepoView {
                 return center.child(div().p_4().text_sm().text_color(danger).child(e.clone()));
             }
             Status::Loading | Status::Idle if loaded.is_none() => {
-                return center.child(
-                    div()
-                        .p_4()
-                        .text_sm()
-                        .text_color(muted_fg)
-                        .child(t(cx, "reading")),
-                );
+                return center.child(crate::skeletons::graph(14));
             }
             _ => {}
         }
@@ -2645,8 +2833,30 @@ impl RepoView {
 }
 
 /// The branch column of a row without labels.
+/// What a commit's context menu needs to know.
+struct CommitMenu {
+    id: String,
+    /// How the commit is named in messages.
+    label: String,
+    /// Local branches on it, to switch to.
+    branches: Vec<String>,
+    current: Option<String>,
+    /// Commits marked with Ctrl or Shift + click.
+    marked: Vec<String>,
+}
+
 fn empty_labels() -> Div {
     div().flex_none().w(px(branch_col::LABEL_WIDTH))
+}
+
+/// An empty branch column and `cell` right after it, with no gap, so the
+/// cell's lanes line up with the commit rows' lanes.
+fn graph_lead(cell: impl IntoElement) -> Div {
+    h_flex()
+        .flex_none()
+        .h_full()
+        .child(empty_labels())
+        .child(cell)
 }
 
 impl RepoView {

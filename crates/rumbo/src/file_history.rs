@@ -164,12 +164,7 @@ impl Render for HistoryPanel {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close))),
             );
         let list: AnyElement = match &self.state {
-            State::Loading => div()
-                .px_4()
-                .text_sm()
-                .text_color(muted_fg)
-                .child(t(cx, "loading"))
-                .into_any_element(),
+            State::Loading => crate::skeletons::list(6),
             State::Failed(e) => div()
                 .px_4()
                 .text_sm()

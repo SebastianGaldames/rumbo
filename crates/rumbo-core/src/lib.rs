@@ -21,6 +21,9 @@
 //! - [`avatars`]: authors' pictures from GitHub, cached on disk.
 //! - [`forge`]: pull requests through `gh` and `glab` (list, view, create,
 //!   check out), using their existing logins.
+//! - [`tasks`]: the task key a branch name carries (`PROJ-123`) and the
+//!   branch name made from a task.
+//! - [`jira`]: connecting to Jira Cloud with an email and an API token.
 
 pub mod account;
 pub mod avatars;
@@ -28,16 +31,20 @@ pub mod conflict;
 pub mod edit;
 mod error;
 pub mod forge;
+pub mod git_auth;
 pub mod history;
+pub mod jira;
 pub mod merge;
 mod model;
 pub mod patch;
 pub mod problem;
 pub mod read;
+pub mod rewrite;
 pub mod scan;
 pub mod setup;
 pub mod stash;
 pub mod sync;
+pub mod tasks;
 pub mod watch;
 pub mod write;
 

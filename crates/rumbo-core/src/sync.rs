@@ -4,12 +4,17 @@
 //! and config keep working. Rumbo never asks for or stores passwords: git
 //! runs with `GIT_TERMINAL_PROMPT=0`, and when a login is missing the error
 //! is explained (see [`crate::problem`]). Force push is never offered.
+//!
+//! With GitHub accounts connected, each run against github.com over HTTPS
+//! signs in with the right one for the repository (see [`crate::git_auth`]);
+//! `logins` are the tokens' logins kept in the settings.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::Error;
-use crate::write::{run, run_progress};
+use crate::git_auth::{self, GitAuth};
+use crate::write::{run, run_progress_as};
 
 /// A callback that receives git's progress lines (in English).
 pub type Progress<'a> = &'a (dyn Fn(&str) + Sync);
@@ -188,6 +193,34 @@ fn no_remote() -> Error {
     Error::Git("fatal: this repository does not have any remotes".into())
 }
 
+/// Runs a git command that talks to `remote` (or the upstream's remote),
+/// signed in with the connected account for it. When git refuses that
+/// account, it runs again with the person's own credentials.
+fn remote_run(
+    repo: &Path,
+    remote: Option<&str>,
+    logins: &[String],
+    write: bool,
+    args: &[&str],
+    progress: Progress<'_>,
+) -> Result<crate::write::Output, Error> {
+    let auth: Option<GitAuth> = git_auth::for_repo(repo, remote, logins, write);
+    let output = run_progress_as(repo, args, auth.as_ref(), progress)?;
+    if output.success || auth.is_none() {
+        return Ok(output);
+    }
+    use crate::problem::{Problem, explain};
+    match explain(&output.combined()) {
+        Problem::AuthFailed | Problem::RemoteNotFound => {
+            if let Ok(url) = run(repo, &["remote", "get-url", remote.unwrap_or("origin")]) {
+                git_auth::forget(url.trim());
+            }
+            run_progress_as(repo, args, None, progress)
+        }
+        _ => Ok(output),
+    }
+}
+
 fn checked(output: crate::write::Output) -> Result<crate::write::Output, Error> {
     if output.success {
         Ok(output)
@@ -198,13 +231,20 @@ fn checked(output: crate::write::Output) -> Result<crate::write::Output, Error> 
 
 /// Brings new commits, branches and tags from every remote, and forgets
 /// remote branches that were deleted there. Changes no local branch.
-pub fn fetch(repo: &Path, progress: Progress<'_>) -> Result<FetchOutcome, Error> {
+pub fn fetch(
+    repo: &Path,
+    logins: &[String],
+    progress: Progress<'_>,
+) -> Result<FetchOutcome, Error> {
     if remotes(repo)?.is_empty() {
         return Err(no_remote());
     }
     let before = remote_refs(repo);
-    checked(run_progress(
+    checked(remote_run(
         repo,
+        None,
+        logins,
+        false,
         &["fetch", "--all", "--prune", "--progress"],
         progress,
     )?)?;
@@ -237,7 +277,12 @@ fn head(repo: &Path) -> Option<String> {
 
 /// Brings the upstream's new commits into the current branch, merging or
 /// rebasing as the person's git config (or `mode`) says.
-pub fn pull(repo: &Path, mode: PullMode, progress: Progress<'_>) -> Result<PullOutcome, Error> {
+pub fn pull(
+    repo: &Path,
+    logins: &[String],
+    mode: PullMode,
+    progress: Progress<'_>,
+) -> Result<PullOutcome, Error> {
     if current_branch(repo).is_none() {
         return Err(Error::Git(
             "fatal: You are not currently on a branch.".into(),
@@ -255,7 +300,7 @@ pub fn pull(repo: &Path, mode: PullMode, progress: Progress<'_>) -> Result<PullO
         PullMode::Merge => args.push("--no-rebase"),
         PullMode::Rebase => args.push("--rebase"),
     }
-    let output = run_progress(repo, &args, progress)?;
+    let output = remote_run(repo, None, logins, false, &args, progress)?;
     if !output.success {
         let conflicts = conflicted_files(repo).len();
         if conflicts > 0 {
@@ -280,7 +325,7 @@ pub fn pull(repo: &Path, mode: PullMode, progress: Progress<'_>) -> Result<PullO
 /// Sends the current branch's commits to its upstream. A branch without
 /// upstream fails with [`crate::problem::Problem::NoUpstream`]: offer
 /// [`publish`] instead. Never forces.
-pub fn push(repo: &Path, progress: Progress<'_>) -> Result<PushOutcome, Error> {
+pub fn push(repo: &Path, logins: &[String], progress: Progress<'_>) -> Result<PushOutcome, Error> {
     let plan = push_plan(repo)?;
     let Some(branch) = plan.branch else {
         return Err(Error::Git(
@@ -292,7 +337,14 @@ pub fn push(repo: &Path, progress: Progress<'_>) -> Result<PushOutcome, Error> {
             "fatal: The current branch {branch} has no upstream branch."
         )));
     };
-    checked(run_progress(repo, &["push", "--progress"], progress)?)?;
+    checked(remote_run(
+        repo,
+        Some(&up.remote),
+        logins,
+        true,
+        &["push", "--progress"],
+        progress,
+    )?)?;
     Ok(PushOutcome {
         commits: plan.ahead,
         target: up.name,
@@ -301,7 +353,12 @@ pub fn push(repo: &Path, progress: Progress<'_>) -> Result<PushOutcome, Error> {
 
 /// Sends the current branch to `remote` under the same name and makes it
 /// the branch's upstream (`git push -u`).
-pub fn publish(repo: &Path, remote: &str, progress: Progress<'_>) -> Result<PushOutcome, Error> {
+pub fn publish(
+    repo: &Path,
+    logins: &[String],
+    remote: &str,
+    progress: Progress<'_>,
+) -> Result<PushOutcome, Error> {
     let plan = push_plan(repo)?;
     let Some(branch) = plan.branch else {
         return Err(Error::Git(
@@ -311,8 +368,11 @@ pub fn publish(repo: &Path, remote: &str, progress: Progress<'_>) -> Result<Push
     if !plan.remotes.iter().any(|r| r == remote) {
         return Err(no_remote());
     }
-    checked(run_progress(
+    checked(remote_run(
         repo,
+        Some(remote),
+        logins,
+        true,
         &["push", "--progress", "--set-upstream", remote, &branch],
         progress,
     )?)?;
@@ -325,6 +385,7 @@ pub fn publish(repo: &Path, remote: &str, progress: Progress<'_>) -> Result<Push
 /// Sends tags to `remote`: all of them, or only `tag`.
 pub fn push_tags(
     repo: &Path,
+    logins: &[String],
     remote: &str,
     tag: Option<&str>,
     progress: Progress<'_>,
@@ -335,7 +396,15 @@ pub fn push_tags(
         Some(r) => args.push(r),
         None => args.push("--tags"),
     }
-    checked(run_progress(repo, &args, progress)?).map(drop)
+    checked(remote_run(
+        repo,
+        Some(remote),
+        logins,
+        true,
+        &args,
+        progress,
+    )?)
+    .map(drop)
 }
 
 #[cfg(test)]
@@ -372,16 +441,16 @@ mod tests {
         assert_eq!(plan.upstream.as_ref().unwrap().name, "origin/main");
         let lines = std::sync::Mutex::new(Vec::new());
         let collect = |l: &str| lines.lock().unwrap().push(l.to_string());
-        let out = push(&a.0, &collect).unwrap();
+        let out = push(&a.0, &[], &collect).unwrap();
         assert_eq!(out.commits, 2);
         assert_eq!(out.target, "origin/main");
 
         // b sees the new commits after a fetch, then pulls them.
-        let fetched = fetch(&b.0, &quiet).unwrap();
+        let fetched = fetch(&b.0, &[], &quiet).unwrap();
         assert_eq!(fetched.updated, 1);
         assert_eq!(push_plan(&b.0).unwrap().behind, 2);
-        assert_eq!(fetch(&b.0, &quiet).unwrap(), FetchOutcome::default());
-        match pull(&b.0, PullMode::Default, &quiet).unwrap() {
+        assert_eq!(fetch(&b.0, &[], &quiet).unwrap(), FetchOutcome::default());
+        match pull(&b.0, &[], PullMode::Default, &quiet).unwrap() {
             PullOutcome::Updated { commits, from } => {
                 assert_eq!(commits, 2);
                 assert_eq!(from, "origin/main");
@@ -390,7 +459,7 @@ mod tests {
         }
         assert_eq!(b.read("b.txt"), "b\n");
         assert_eq!(
-            pull(&b.0, PullMode::Default, &quiet).unwrap(),
+            pull(&b.0, &[], PullMode::Default, &quiet).unwrap(),
             PullOutcome::UpToDate
         );
     }
@@ -405,10 +474,10 @@ mod tests {
         assert!(plan.upstream.is_none());
         assert_eq!(plan.default_remote.as_deref(), Some("origin"));
         assert_eq!(plan.ahead, 1);
-        let err = push(&a.0, &quiet).unwrap_err();
+        let err = push(&a.0, &[], &quiet).unwrap_err();
         assert_eq!(explain(&err.to_string()), Problem::NoUpstream);
 
-        let out = publish(&a.0, "origin", &quiet).unwrap();
+        let out = publish(&a.0, &[], "origin", &quiet).unwrap();
         assert_eq!(out.target, "origin/feature-x");
         assert_eq!(out.commits, 1);
         assert_eq!(upstream(&a.0).unwrap().name, "origin/feature-x");
@@ -419,7 +488,7 @@ mod tests {
         );
 
         a.git(&["tag", "v1"]);
-        push_tags(&a.0, "origin", None, &quiet).unwrap();
+        push_tags(&a.0, &[], "origin", None, &quiet).unwrap();
         assert!(remote.git(&["tag", "--list"]).contains("v1"));
     }
 
@@ -428,24 +497,24 @@ mod tests {
         let (_remote, a, b) = setup("rejected");
         a.write("a.txt", "from a\n");
         a.commit("a's change");
-        push(&a.0, &quiet).unwrap();
+        push(&a.0, &[], &quiet).unwrap();
         b.write("c.txt", "from b\n");
         b.commit("b's change");
-        let err = push(&b.0, &quiet).unwrap_err();
+        let err = push(&b.0, &[], &quiet).unwrap_err();
         assert_eq!(explain(&err.to_string()), Problem::PushRejected);
 
         // With fast-forward only, git refuses and asks for a decision.
         b.git(&["config", "pull.ff", "only"]);
-        let err = pull(&b.0, PullMode::Default, &quiet).unwrap_err();
+        let err = pull(&b.0, &[], PullMode::Default, &quiet).unwrap_err();
         assert_eq!(explain(&err.to_string()), Problem::PullDiverged);
 
         // Choosing to merge works and the push goes through.
-        match pull(&b.0, PullMode::Merge, &quiet).unwrap() {
+        match pull(&b.0, &[], PullMode::Merge, &quiet).unwrap() {
             PullOutcome::Updated { commits, .. } => assert_eq!(commits, 1),
             other => panic!("{other:?}"),
         }
         b.git(&["config", "--unset", "pull.ff"]);
-        let out = push(&b.0, &quiet).unwrap();
+        let out = push(&b.0, &[], &quiet).unwrap();
         assert_eq!(out.commits, 2);
     }
 
@@ -454,11 +523,11 @@ mod tests {
         let (_remote, a, b) = setup("pull-conflict");
         a.write("a.txt", "theirs\n");
         a.commit("theirs");
-        push(&a.0, &quiet).unwrap();
+        push(&a.0, &[], &quiet).unwrap();
         b.write("a.txt", "mine\n");
         b.commit("mine");
         assert_eq!(
-            pull(&b.0, PullMode::Merge, &quiet).unwrap(),
+            pull(&b.0, &[], PullMode::Merge, &quiet).unwrap(),
             PullOutcome::Conflicts(1)
         );
         assert_eq!(conflicted_files(&b.0), vec!["a.txt".to_string()]);
@@ -472,9 +541,9 @@ mod tests {
         let repo = TempRepo::new("no-remote");
         repo.write("a.txt", "a\n");
         repo.commit("first");
-        let err = fetch(&repo.0, &quiet).unwrap_err();
+        let err = fetch(&repo.0, &[], &quiet).unwrap_err();
         assert_eq!(explain(&err.to_string()), Problem::NoRemote);
-        let err = pull(&repo.0, PullMode::Default, &quiet).unwrap_err();
+        let err = pull(&repo.0, &[], PullMode::Default, &quiet).unwrap_err();
         assert_eq!(explain(&err.to_string()), Problem::NoUpstream);
     }
 }
