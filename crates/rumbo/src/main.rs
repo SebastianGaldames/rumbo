@@ -30,6 +30,7 @@ mod state;
 mod summary;
 mod terminal;
 mod theme;
+mod updater;
 mod workspace;
 
 use std::path::PathBuf;
@@ -54,6 +55,12 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             actions::bind_keys(cx);
+            // A downloaded update installs as Rumbo closes.
+            cx.on_app_quit(|cx| {
+                updater::install_on_quit(cx);
+                async {}
+            })
+            .detach();
 
             let settings = Settings::load();
             // RUMBO_LANG=en|es and RUMBO_THEME=light|dark override the saved
@@ -135,6 +142,12 @@ fn open_main(
                     .ok();
             });
         }
+        // Once it is on screen: the question about updates (only the first
+        // time), then the check, if they are on.
+        window.on_next_frame(|window, cx| {
+            updater::ask_once(window, cx);
+            updater::check(window.window_handle(), cx);
+        });
         cx.new(|cx| Workspace::new(theme, open, window, cx))
     })
     .detach_and_log_err(cx);

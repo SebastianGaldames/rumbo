@@ -2,6 +2,7 @@
 //! ([`SettingsView`]), and how branches made from a task are named
 //! ([`TaskSettings`], in the section of each connected task tool).
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
@@ -205,6 +206,53 @@ impl Render for SettingsView {
                     Lang::En => "English",
                 })
             }));
+        // Updates: on or off, and where they stand.
+        let can_update = crate::updater::can_update();
+        let updates_on = settings(cx).auto_update == Some(true);
+        let updates_bar = TabBar::new("settings-updates")
+            .segmented()
+            .small()
+            .selected_index(if updates_on { 0 } else { 1 })
+            .on_click(|ix: &usize, window, cx| {
+                crate::updater::set_enabled(*ix == 0, window.window_handle(), cx);
+            })
+            .child(Tab::new().label(t(cx, "settings-updates-on")))
+            .child(Tab::new().label(t(cx, "settings-updates-off")));
+        use crate::updater::Status;
+        let version = crate::updater::current_version();
+        let updates_about = if !can_update {
+            ta(cx, "settings-updates-manual", [("version", version.into())])
+        } else {
+            match crate::updater::status(cx) {
+                Status::Ready(v) => ta(cx, "update-ready", [("version", v.into())]),
+                Status::Downloading(v) => {
+                    ta(cx, "settings-updates-downloading", [("version", v.into())])
+                }
+                Status::Checking => t(cx, "settings-updates-checking"),
+                Status::UpToDate => {
+                    ta(cx, "settings-updates-latest", [("version", version.into())])
+                }
+                Status::Failed(_) => t(cx, "settings-updates-failed"),
+                Status::Idle => ta(cx, "settings-updates-about", [("version", version.into())]),
+            }
+        };
+        let updates_control = if can_update {
+            h_flex()
+                .gap_2()
+                .when(crate::updater::ready(cx), |d| {
+                    d.child(
+                        Button::new("settings-update-restart")
+                            .small()
+                            .primary()
+                            .label(t(cx, "update-restart"))
+                            .on_click(|_, _, cx| crate::updater::restart_now(cx)),
+                    )
+                })
+                .child(updates_bar)
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
         group()
             .child(row(
                 true,
@@ -217,6 +265,12 @@ impl Render for SettingsView {
                 t(cx, "settings-language"),
                 t(cx, "settings-language-about"),
                 lang_bar.into_any_element(),
+            ))
+            .child(row(
+                false,
+                t(cx, "settings-updates"),
+                updates_about,
+                updates_control,
             ))
     }
 }

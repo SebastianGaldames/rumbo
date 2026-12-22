@@ -91,6 +91,10 @@ pub struct Settings {
     /// Language code such as `en` or `es`; `None` follows the system.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Whether Rumbo updates itself (checks GitHub when it opens, downloads
+    /// and installs signed new versions); `None` until the person is asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<bool>,
     /// GitHub logins connected with a token kept by Rumbo. Only the names:
     /// the tokens live in the system's credential store, which cannot list
     /// its entries on every system.

@@ -37,6 +37,10 @@ Pull requests use the account `gh` has active. When a repository belongs to anot
 
 Fetch, pull, push and clone go through your own git. For a github.com repository over HTTPS, Rumbo signs git in with the right connected account, so you can work in repositories of different accounts without switching: the account named like the repository's owner, else the first one GitHub says can write to it. Its token goes to that one git run (never into your git config, credential store or command line). When no connected account fits, or GitHub refuses it, git uses your own credentials as always. SSH addresses, and HTTPS addresses with a user name in them (`https://me@github.com/...`), are left to your own setup.
 
+## Updates
+
+The first time you open Rumbo installed with the Windows .exe, the macOS app or the AppImage, it asks whether it may update itself. If you agree, when it opens it checks GitHub for a new version, downloads it in the background (only if it is signed with the project's key) and installs it when it closes, or right away with "Restart to update". You can change this in Settings. Copies installed with the .msi, the .deb or the .rpm, and builds from source, do not update themselves.
+
 ## Build from source
 You need [Rust](https://rustup.rs) (latest stable) and Git. On Linux, also the libraries listed in [the CI workflow](.github/workflows/ci.yml).
 

@@ -17,6 +17,8 @@ rumbo-i18n.workspace = true
 rumbo-config.workspace = true
 rumbo-diff.workspace = true
 gpui-kit.workspace = true
+# Updates of the installed app (signed, only after the person agrees).
+cargo-packager-updater = { version = "0.2.3", default-features = false, features = ["native-tls"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

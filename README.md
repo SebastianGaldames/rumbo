@@ -37,6 +37,10 @@ Los pull requests usan la cuenta activa de `gh`. Cuando un repositorio es de otr
 
 Traer, bajar, subir y clonar pasan por tu propio git. En un repositorio de github.com por HTTPS, Rumbo hace que git inicie sesión con la cuenta conectada que corresponde, así que puedes trabajar en repositorios de distintas cuentas sin cambiarte: la cuenta con el nombre del dueño del repositorio o, si no, la primera que según GitHub puede escribir en él. Su token va solo a esa ejecución de git (nunca a tu configuración de git, a tu almacén de credenciales ni a la línea de comandos). Si ninguna cuenta conectada sirve, o GitHub la rechaza, git usa tus propias credenciales como siempre. Las direcciones SSH, y las HTTPS con un usuario escrito (`https://yo@github.com/...`), quedan a tu propia configuración.
 
+## Actualizaciones
+
+La primera vez que abres Rumbo instalado con el .exe de Windows, la app de macOS o el AppImage, te pregunta si quieres que se actualice solo. Si dices que sí, al abrirse revisa en GitHub si hay una versión nueva, la descarga en segundo plano (solo si viene firmada con la clave del proyecto) y la instala al cerrar, o al momento con "Reiniciar y actualizar". Se puede cambiar en Configuración. Las copias instaladas con el .msi, el .deb o el .rpm, y las compiladas desde el código, no se actualizan solas.
+
 ## Ejecutar desde el código
 
 Necesitas [Rust](https://rustup.rs) (la última versión estable) y Git. En Linux, también las bibliotecas que aparecen en [el flujo de CI](.github/workflows/ci.yml).

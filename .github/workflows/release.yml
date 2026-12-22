@@ -1,7 +1,11 @@
 name: Release
 
 # Builds the installers when a version tag is pushed (v0.1.0, ...) and puts
-# them in a draft release to review before publishing. Pushing to the
+# them in a draft release to review before publishing. The files Rumbo
+# updates itself from (the Windows .exe, the macOS app, the AppImage) are
+# signed with the updater key (secrets RUMBO_UPDATER_KEY and
+# RUMBO_UPDATER_KEY_PASSWORD; without them nothing is signed and the release
+# offers no update), and `latest.json` lists them for the app. Pushing to the
 # `ci/installers` branch, or running it by hand, builds them without a
 # release (download them from the run's artifacts).
 on:
@@ -44,12 +48,22 @@ jobs:
       - name: Installers (.exe and .msi)
         run: cargo packager --release -p rumbo --formats nsis,wix --out-dir "${{ github.workspace }}/dist"
 
+      - name: Sign the update (.exe)
+        shell: bash
+        env:
+          KEY: ${{ secrets.RUMBO_UPDATER_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.RUMBO_UPDATER_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEY" ]; then echo "No updater key: not signed"; exit 0; fi
+          for f in dist/*-setup.exe; do cargo packager signer sign -k "$KEY" "$f"; done
+
       - uses: actions/upload-artifact@v5
         with:
           name: windows
           path: |
             dist/*.exe
             dist/*.msi
+            dist/*.sig
 
   macos:
     name: macOS ${{ matrix.arch }}
@@ -80,18 +94,31 @@ jobs:
       - name: Build
         run: cargo build --release -p rumbo --target ${{ matrix.target }}
 
-      - name: Installer (.dmg)
-        run: cargo packager --release -p rumbo --target ${{ matrix.target }} --formats dmg --out-dir "${{ github.workspace }}/dist"
+      - name: Installer (.dmg) and app (for updates)
+        run: cargo packager --release -p rumbo --target ${{ matrix.target }} --formats app,dmg --out-dir "${{ github.workspace }}/dist"
 
       - name: Name by architecture
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="rumbo") | .version')
           for f in dist/*.dmg; do mv "$f" "dist/Rumbo_${version}_macos_${{ matrix.arch }}.dmg"; done
+          # The updater unpacks the archive's `Rumbo.app/` folder in place.
+          tar -czf "dist/Rumbo_${version}_macos_${{ matrix.arch }}.app.tar.gz" -C dist Rumbo.app
+
+      - name: Sign the update (.app.tar.gz)
+        env:
+          KEY: ${{ secrets.RUMBO_UPDATER_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.RUMBO_UPDATER_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEY" ]; then echo "No updater key: not signed"; exit 0; fi
+          for f in dist/*.app.tar.gz; do cargo packager signer sign -k "$KEY" "$f"; done
 
       - uses: actions/upload-artifact@v5
         with:
           name: macos-${{ matrix.arch }}
-          path: dist/*.dmg
+          path: |
+            dist/*.dmg
+            dist/*.app.tar.gz
+            dist/*.sig
 
   linux:
     name: Linux
@@ -141,6 +168,14 @@ jobs:
       - name: Installer (.rpm)
         run: cargo generate-rpm -p crates/rumbo -o dist/
 
+      - name: Sign the update (.AppImage)
+        env:
+          KEY: ${{ secrets.RUMBO_UPDATER_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.RUMBO_UPDATER_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEY" ]; then echo "No updater key: not signed"; exit 0; fi
+          for f in dist/*.AppImage; do cargo packager signer sign -k "$KEY" "$f"; done
+
       - uses: actions/upload-artifact@v5
         with:
           name: linux
@@ -148,6 +183,7 @@ jobs:
             dist/*.deb
             dist/*.AppImage
             dist/*.rpm
+            dist/*.sig
 
   release:
     name: Draft release
@@ -161,6 +197,41 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Update manifest (latest.json)
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, datetime
+          tag, repo = os.environ["TAG"], os.environ["REPO"]
+          base = f"https://github.com/{repo}/releases/download/{tag}/"
+          kinds = [
+              ("windows-x86_64", "*-setup.exe", "nsis"),
+              ("macos-aarch64", "*_macos_arm64.app.tar.gz", "app"),
+              ("macos-x86_64", "*_macos_x64.app.tar.gz", "app"),
+              ("linux-x86_64", "*.AppImage", "appimage"),
+          ]
+          platforms = {}
+          for key, pattern, fmt in kinds:
+              for f in glob.glob(os.path.join("dist", pattern)):
+                  sig = f + ".sig"
+                  if os.path.exists(sig):
+                      name = os.path.basename(f)
+                      platforms[key] = {"url": base + name, "signature": open(sig).read().strip(), "format": fmt}
+          if platforms:
+              manifest = {
+                  "version": tag.lstrip("v"),
+                  "notes": f"https://github.com/{repo}/releases/tag/{tag}",
+                  "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "platforms": platforms,
+              }
+              json.dump(manifest, open("dist/latest.json", "w"), indent=2)
+              print(json.dumps(manifest, indent=2))
+          else:
+              print("No signed updates: no latest.json")
+          PY
 
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
