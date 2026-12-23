@@ -609,6 +609,8 @@ impl RepoView {
             message: None,
             existing: Vec::new(),
             free_text: true,
+            prefixes: Vec::new(),
+            link: None,
         };
         let this = cx.entity().downgrade();
         NameForm::open(spec, window, cx, move |values, window, cx| {
@@ -626,7 +628,6 @@ impl RepoView {
                             Ok(false) => notify_info(window, t(cx, "stash-nothing"), cx),
                             Err(e) => show_error(window, t(cx, "error-title-stash"), &e, cx),
                         }
-                        this.open[super::Section::Stash as usize] = true;
                         this.reload(cx);
                     },
                 );
@@ -651,11 +652,13 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let repo = self.path.clone();
-        let index = stash.index;
         spawn_op(
             window,
             cx,
-            move || rumbo_core::stash::apply(&repo, index, pop),
+            move || {
+                let index = rumbo_core::stash::index_of(&repo, &stash.id)?;
+                rumbo_core::stash::apply(&repo, index, pop)
+            },
             move |this, result, window, cx| {
                 match result {
                     Ok(Outcome::Conflicts(n)) => this.stopped_with_conflicts(n, window, cx),
@@ -686,13 +689,16 @@ impl RepoView {
             true,
             cx,
             move |window, cx| {
-                let index = stash.index;
+                let id = stash.id.clone();
                 weak.update(cx, |this, cx| {
                     let repo = this.path.clone();
                     spawn_op(
                         window,
                         cx,
-                        move || rumbo_core::stash::drop(&repo, index),
+                        move || {
+                            let index = rumbo_core::stash::index_of(&repo, &id)?;
+                            rumbo_core::stash::drop(&repo, index)
+                        },
                         |this, result, window, cx| {
                             match result {
                                 Ok(()) => notify_ok(window, t(cx, "stash-dropped"), cx),

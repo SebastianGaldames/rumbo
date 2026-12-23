@@ -436,6 +436,7 @@ impl RepoView {
             })
             .map(|c| c.subject.clone())
             .unwrap_or_else(|| branch.clone());
+        let pr_title = self.title_with_task(pr_title, &branch, cx);
         let n = noun(forge.kind);
         let spec = PrFormSpec {
             title: t(cx, &format!("{n}-create-title")),

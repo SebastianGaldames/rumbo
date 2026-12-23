@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, Theme,
-    ThemeMode, TitleBar, h_flex, v_flex,
+    ThemeMode, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,6 +18,7 @@ use rumbo_i18n::{I18n, Lang};
 
 use crate::actions::*;
 use crate::app_page::{AppPage, AppPageEvent, Section};
+use crate::board::{BoardEvent, BoardView};
 use crate::repo_new::Kind;
 use crate::repo_view::RepoView;
 use crate::start::{StartEvent, StartView};
@@ -76,6 +77,9 @@ pub struct Workspace {
     tabs_overflow: bool,
     /// The app page (accounts, settings, about) over the tabs' content.
     app_page: Option<(Entity<AppPage>, Subscription)>,
+    /// The task board, once opened, and whether it shows over the tabs.
+    board: Option<(Entity<BoardView>, Subscription)>,
+    board_open: bool,
     /// Opening the saved session: the tabs are not saved meanwhile.
     restoring: bool,
     _subscriptions: Vec<Subscription>,
@@ -126,10 +130,17 @@ impl Workspace {
             tabs_scroll: ScrollHandle::new(),
             tabs_overflow: false,
             app_page: None,
+            board: None,
+            board_open: false,
             restoring: false,
             _subscriptions: vec![appearance, start_events],
         };
         window.focus(&this.focus, cx);
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| this.may_close(window, cx))
+                .unwrap_or(true)
+        });
         // What was open last time comes back; the start screen shows only
         // when nothing was.
         this.restore_session(window, cx);
@@ -137,6 +148,36 @@ impl Workspace {
             this.open_path(path, window, cx);
         }
         this
+    }
+
+    /// A file edited in one of these tabs and not saved, if any.
+    fn unsaved_in<'a>(tabs: impl IntoIterator<Item = &'a Tab>, cx: &App) -> Option<String> {
+        tabs.into_iter().find_map(|tab| match tab {
+            Tab::Repo(view) => view.read(cx).unsaved(cx),
+            _ => None,
+        })
+    }
+
+    /// Whether the window can close now. With a file edited and not saved,
+    /// asks first; "close anyway" closes it.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let tabs = self.groups.iter().flat_map(|g| &g.tabs);
+        let Some(file) = Self::unsaved_in(tabs, cx) else {
+            return true;
+        };
+        // Already asking (or another question is open).
+        if !window.has_active_dialog(cx) {
+            crate::ops::confirm(
+                window,
+                crate::state::ta(cx, "unsaved-title", [("file", file.into())]),
+                t(cx, "unsaved-quit-body"),
+                t(cx, "unsaved-close"),
+                true,
+                cx,
+                |window, _| window.remove_window(),
+            );
+        }
+        false
     }
 
     fn set_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
@@ -171,6 +212,14 @@ impl Workspace {
         if self.app_page.take().is_none() {
             return;
         }
+        if self.board_open {
+            return self.open_board(window, cx);
+        }
+        self.back_to_tab(window, cx);
+    }
+
+    /// Shows the tab that was active under the app page or the board.
+    fn back_to_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.groups.get(self.active).map(|g| g.active) {
             Some(t) => {
                 let g = self.active;
@@ -188,6 +237,95 @@ impl Workspace {
             self.close_app_page(window, cx);
         } else {
             self.open_app_page(Section::Accounts, window, cx);
+        }
+    }
+
+    /// The folder showing (its project's, or the repository's own when it
+    /// was opened without one) and its name: whose Jira is used.
+    fn place(&self, cx: &App) -> Option<(PathBuf, String)> {
+        let group = self.groups.get(self.active)?;
+        if let Some(project) = group.project.and_then(|i| settings(cx).projects.get(i))
+            && let Some(root) = &project.root
+        {
+            return Some((root.clone(), project.name.clone()));
+        }
+        match self.active_tab() {
+            Some(Tab::Repo(r)) => Some(crate::jira_link::place_of(&r.read(cx).path, cx)),
+            _ => None,
+        }
+    }
+
+    /// Shows the board of the folder showing. Without a Jira chosen for it,
+    /// asks for one; without any account, shows the accounts.
+    fn open_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if settings(cx).jira_accounts.is_empty() {
+            self.board_open = false;
+            return self.open_app_page(Section::Accounts, window, cx);
+        }
+        let Some((place, name)) = self.place(cx) else {
+            self.board_open = false;
+            return self.open_app_page(Section::Jira, window, cx);
+        };
+        let Some(login) = crate::jira_link::login_for(&place, cx) else {
+            self.board_open = false;
+            return crate::jira_link::open(place, name, window, cx);
+        };
+        // Another folder, or its Jira changed: its own board.
+        if self
+            .board
+            .as_ref()
+            .is_none_or(|(b, _)| !b.read(cx).is_of(&place, &login))
+        {
+            let board = cx.new(|cx| BoardView::new(place, name, login, cx));
+            let sub = cx.subscribe_in(&board, window, |this, board, e, window, cx| match e {
+                BoardEvent::Close => this.close_board(window, cx),
+                BoardEvent::Created(card, prefix) => {
+                    let (card, prefix) = (card.clone(), Some(prefix.clone()));
+                    this.close_board(window, cx);
+                    if let Some(Tab::Repo(repo)) = this.active_tab() {
+                        repo.update(cx, |r, cx| r.task_created(card, None, prefix, window, cx));
+                    }
+                }
+                BoardEvent::Delete(card) => {
+                    let (card, done) = (card.clone(), BoardView::read_again(board.downgrade()));
+                    if let Some(Tab::Repo(repo)) = this.active_tab() {
+                        repo.update(cx, |r, cx| r.delete_task(card, Some(done), window, cx));
+                    }
+                }
+                BoardEvent::Branch(card) => {
+                    let card = card.clone();
+                    this.close_board(window, cx);
+                    if let Some(Tab::Repo(repo)) = this.active_tab() {
+                        repo.update(cx, |r, cx| r.branch_from_card(card, window, cx));
+                    }
+                }
+            });
+            self.board = Some((board, sub));
+        }
+        self.app_page = None;
+        self.board_open = true;
+        let repo = match self.active_tab() {
+            Some(Tab::Repo(r)) => Some(r.read(cx).name()),
+            _ => None,
+        };
+        if let Some((board, _)) = &self.board {
+            board.update(cx, |b, cx| b.show_for(repo, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn close_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board_open {
+            self.board_open = false;
+            self.back_to_tab(window, cx);
+        }
+    }
+
+    fn toggle_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board_open && self.app_page.is_none() {
+            self.close_board(window, cx);
+        } else {
+            self.open_board(window, cx);
         }
     }
 
@@ -212,6 +350,7 @@ impl Workspace {
     /// Opens a repository, or a folder of repositories as a project.
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.app_page = None;
+        self.board_open = false;
         let path = std::path::absolute(&path).unwrap_or(path);
         if let Ok(repo) = rumbo_core::read::open(&path) {
             let root = rumbo_core::read::root(&repo);
@@ -239,8 +378,11 @@ impl Workspace {
                 last_opened: now(),
             });
         });
-        // A project read again may have new repositories: reopen its group.
-        if let Some(g) = self.groups.iter().position(|g| g.project == Some(index)) {
+        // A project read again may have new repositories: reopen its group
+        // (unless a file edited there is not saved: it stays as it is).
+        if let Some(g) = self.groups.iter().position(|g| g.project == Some(index))
+            && Self::unsaved_in(&self.groups[g].tabs, cx).is_none()
+        {
             self.groups.remove(g);
             self.active = self.active.min(self.groups.len().saturating_sub(1));
         }
@@ -599,8 +741,9 @@ impl Workspace {
         if t >= group.tabs.len() {
             return;
         }
-        // Choosing a tab leaves the app page.
+        // Choosing a tab leaves the app page and the board.
         self.app_page = None;
+        self.board_open = false;
         self.active = g;
         group.active = t;
         // The summary is not in the row of tabs (the project button shows
@@ -632,6 +775,7 @@ impl Workspace {
     fn show_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.groups.is_empty() {
             self.app_page = None;
+            self.board_open = false;
             cx.notify();
             window.focus(&self.focus, cx);
             return;
@@ -707,10 +851,7 @@ impl Workspace {
             Some(tab) => vec![tab],
             None => Vec::new(),
         };
-        let unsaved = closing.iter().find_map(|tab| match tab {
-            Tab::Repo(view) => view.read(cx).unsaved(cx),
-            _ => None,
-        });
+        let unsaved = Self::unsaved_in(closing, cx);
         let Some(file) = unsaved else {
             return self.close_tab_now(g, Some(t), window, cx);
         };
@@ -790,6 +931,12 @@ impl Workspace {
     }
 
     fn on_reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
+        if self.board_open
+            && self.app_page.is_none()
+            && let Some((board, _)) = &self.board
+        {
+            return board.update(cx, |b, cx| b.load(cx));
+        }
         match self.active_tab() {
             Some(Tab::Repo(r)) => r.update(cx, |r, cx| r.reload(cx)),
             Some(Tab::Summary(s)) => s.update(cx, |s, cx| s.reload(cx)),
@@ -1102,7 +1249,18 @@ impl Workspace {
         // On macOS the bar keeps the toolkit's left space, where the system
         // draws its three window buttons; elsewhere the Rumbo button starts
         // near the edge.
+        // The close button Rumbo draws on Linux skips the window's own
+        // check for unsaved files.
+        let close = cx.entity().downgrade();
         TitleBar::new()
+            .on_close_window(move |_, window, cx| {
+                let ok = close
+                    .update(cx, |this, cx| this.may_close(window, cx))
+                    .unwrap_or(true);
+                if ok {
+                    window.remove_window();
+                }
+            })
             .h(px(TITLE_BAR_HEIGHT))
             .when(!cfg!(target_os = "macos"), |d| d.pl_2())
             .bg(bar)
@@ -1124,11 +1282,33 @@ impl Render for Workspace {
         });
         let theme = cx.theme();
         let (bg, fg) = (theme.background, theme.foreground);
-        let body: AnyElement = match (&self.app_page, self.active_tab()) {
-            (Some((page, _)), _) => page.clone().into_any_element(),
-            (None, None | Some(Tab::Start)) => self.start.clone().into_any_element(),
-            (None, Some(Tab::Summary(s))) => s.into_any_element(),
-            (None, Some(Tab::Repo(r))) => r.into_any_element(),
+        // The board goes away when its folder's Jira is taken out, and is
+        // made again when it changes.
+        if self.board_open && self.app_page.is_none() {
+            let now = self
+                .place(cx)
+                .and_then(|(p, _)| Some((crate::jira_link::login_for(&p, cx)?, p)));
+            let same = match (&self.board, &now) {
+                (Some((b, _)), Some((login, place))) => b.read(cx).is_of(place, login),
+                _ => false,
+            };
+            if now.is_none() {
+                self.board_open = false;
+            } else if !same {
+                self.open_board(window, cx);
+            }
+        }
+        let board = self
+            .board
+            .as_ref()
+            .filter(|_| self.board_open)
+            .map(|(b, _)| b.clone());
+        let body: AnyElement = match (&self.app_page, board, self.active_tab()) {
+            (Some((page, _)), _, _) => page.clone().into_any_element(),
+            (None, Some(board), _) => board.into_any_element(),
+            (None, None, None | Some(Tab::Start)) => self.start.clone().into_any_element(),
+            (None, None, Some(Tab::Summary(s))) => s.into_any_element(),
+            (None, None, Some(Tab::Repo(r))) => r.into_any_element(),
         };
         v_flex()
             .key_context("Workspace")
@@ -1144,6 +1324,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ManageGithubAccounts, w, cx| {
                 this.open_app_page(Section::Accounts, w, cx)
             }))
+            .on_action(cx.listener(|this, _: &ShowBoard, w, cx| this.toggle_board(w, cx)))
             .on_action(cx.listener(Self::on_new_tab))
             .on_action(cx.listener(Self::on_close_tab))
             .on_action(cx.listener(Self::on_reload))

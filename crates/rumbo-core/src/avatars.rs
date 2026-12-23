@@ -46,6 +46,15 @@ pub fn noreply_avatar(email: &str) -> Option<String> {
     }
 }
 
+/// The picture address of a GitHub account or organization.
+pub fn owner_avatar(owner: &str) -> Option<String> {
+    let valid = !owner.is_empty()
+        && owner
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    valid.then(|| format!("https://github.com/{owner}.png?size={SIZE}"))
+}
+
 /// Picture addresses by author email (lower case) for the latest commits of
 /// `owner/name` on GitHub, asking with the first connected account that can
 /// read the repository: the one named like its owner first. Empty when none
@@ -177,5 +186,15 @@ mod tests {
             serde_json::from_str(r#"{"commit":{"author":{"email":"x@y.z"}},"author":null}"#)
                 .unwrap();
         assert_eq!(avatar_of_commit(&none), None);
+    }
+
+    #[test]
+    fn owners_pictures() {
+        assert_eq!(
+            owner_avatar("octo-org").as_deref(),
+            Some("https://github.com/octo-org.png?size=64")
+        );
+        assert_eq!(owner_avatar("../octo"), None);
+        assert_eq!(owner_avatar(""), None);
     }
 }

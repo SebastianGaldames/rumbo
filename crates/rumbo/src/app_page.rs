@@ -11,7 +11,7 @@ use gpui_kit::*;
 use crate::github_picker::GithubPicker;
 use crate::jira_account::JiraAccountView;
 use crate::settings_view::{SettingsView, TaskSettings};
-use crate::state::{settings, t, ta};
+use crate::state::{settings, t};
 use crate::theme::base_blue;
 use crate::workspace::Workspace;
 
@@ -19,7 +19,8 @@ use crate::workspace::Workspace;
 pub enum Section {
     Accounts,
     Settings,
-    /// The connected Jira site's options (only with one connected).
+    /// The Jira of each folder and how branches are named (only with an
+    /// account connected).
     Jira,
     About,
 }
@@ -35,7 +36,9 @@ pub struct AppPage {
     section: Section,
     workspace: WeakEntity<Workspace>,
     /// Made when the accounts are first shown (it looks for them).
-    accounts: Option<(Entity<GithubPicker>, Entity<JiraAccountView>)>,
+    github: Option<Entity<GithubPicker>>,
+    /// The Jira accounts, shown among the accounts and in the Jira section.
+    jira: Option<Entity<JiraAccountView>>,
     /// Made when the settings are first shown.
     settings: Option<Entity<SettingsView>>,
     /// Made when a task tool's section is first shown.
@@ -53,7 +56,8 @@ impl AppPage {
         let mut this = Self {
             section,
             workspace,
-            accounts: None,
+            github: None,
+            jira: None,
             settings: None,
             tasks: None,
             focus: cx.focus_handle(),
@@ -68,11 +72,11 @@ impl AppPage {
 
     pub fn show(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
-        if section == Section::Accounts && self.accounts.is_none() {
-            self.accounts = Some((
-                cx.new(|cx| GithubPicker::manage(window, cx)),
-                cx.new(|cx| JiraAccountView::new(window, cx)),
-            ));
+        if section == Section::Accounts && self.github.is_none() {
+            self.github = Some(cx.new(|cx| GithubPicker::manage(window, cx)));
+        }
+        if matches!(section, Section::Accounts | Section::Jira) && self.jira.is_none() {
+            self.jira = Some(cx.new(|cx| JiraAccountView::new(window, cx)));
         }
         if section == Section::Settings && self.settings.is_none() {
             let workspace = self.workspace.clone();
@@ -133,14 +137,14 @@ impl AppPage {
 }
 
 /// A titled part of a section (GitHub, Jira).
-fn group(title: &'static str, body: impl IntoElement) -> impl IntoElement {
+fn group(title: impl Into<SharedString>, body: impl IntoElement) -> impl IntoElement {
     v_flex()
         .gap_2()
         .child(
             div()
                 .text_base()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
+                .child(title.into()),
         )
         .child(body)
 }
@@ -149,23 +153,19 @@ impl Render for AppPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (bg, sidebar, border) = (theme.background, theme.sidebar, theme.border);
-        let jira = settings(cx).jira.clone();
-        // The Jira section goes away when the site is disconnected.
-        if self.section == Section::Jira && jira.is_none() {
-            self.section = Section::Accounts;
-        }
+        let connected = !settings(cx).jira_accounts.is_empty();
+        // Disconnecting the last account from the Jira section leaves it
+        // open, with the form to connect one.
+        let jira = connected || self.section == Section::Jira;
         let about = self.section == Section::About;
         let (title, body): (String, AnyElement) = match self.section {
             Section::Accounts => (
                 t(cx, "menu-accounts"),
-                match self.accounts.clone() {
-                    Some((github, jira)) => v_flex()
-                        .gap_6()
-                        .child(group("GitHub", github))
-                        .child(group("Jira", jira))
-                        .into_any_element(),
-                    None => div().into_any_element(),
-                },
+                v_flex()
+                    .gap_6()
+                    .children(self.github.clone().map(|v| group("GitHub", v)))
+                    .children(self.jira.clone().map(|v| group("Jira", v)))
+                    .into_any_element(),
             ),
             Section::Settings => (
                 t(cx, "settings-title"),
@@ -178,20 +178,11 @@ impl Render for AppPage {
                 "Jira".to_string(),
                 v_flex()
                     .gap_6()
-                    .children(jira.as_ref().map(|j| {
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(ta(
-                                cx,
-                                "jira-section-connected",
-                                [
-                                    ("site", j.site.clone().into()),
-                                    ("name", j.name.clone().into()),
-                                ],
-                            ))
-                    }))
-                    .children(self.tasks.clone())
+                    .children(self.jira.clone().map(|v| group(t(cx, "menu-accounts"), v)))
+                    .when(connected, |d| {
+                        d.child(crate::jira_link::list(cx))
+                            .children(self.tasks.clone())
+                    })
                     .into_any_element(),
             ),
             Section::About => (
@@ -211,19 +202,25 @@ impl Render for AppPage {
                 .child(body)
                 .into_any_element()
         } else {
+            // The others are centered too, but start at the top.
             v_flex()
                 .w_full()
-                .max_w(px(640.0))
-                .px_8()
-                .py_6()
-                .gap_5()
+                .items_center()
                 .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
+                    v_flex()
+                        .w_full()
+                        .max_w(px(640.0))
+                        .px_8()
+                        .py_6()
+                        .gap_5()
+                        .child(
+                            div()
+                                .text_xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(body),
                 )
-                .child(body)
                 .into_any_element()
         };
         let nav = v_flex()
@@ -260,7 +257,7 @@ impl Render for AppPage {
                 Section::Settings,
                 cx,
             ))
-            .when(jira.is_some(), |d| {
+            .when(jira, |d| {
                 d.child(self.section_button(
                     "nav-jira",
                     Icon::new(crate::icons::TASKS),
