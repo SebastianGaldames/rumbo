@@ -10,12 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -71,6 +73,9 @@ pub struct NewRepoForm {
     /// that tab is first shown.
     picker: Option<Entity<GithubPicker>>,
     from_github: bool,
+    /// The repository chosen there: its address and its name. What was
+    /// typed in "From an address" is apart.
+    picked: Option<(String, String)>,
     /// The picker opens on "add an account".
     github_add: bool,
     name: Entity<InputState>,
@@ -135,7 +140,7 @@ fn open_with(
     let parent = default_parent(cx);
     let form =
         cx.new(|cx| NewRepoForm::new(kind, github_add, parent, Rc::new(on_done), window, cx));
-    let width = if kind == Kind::Clone { 760.0 } else { 560.0 };
+    let width = if kind == Kind::Clone { 820.0 } else { 560.0 };
     let (title, ok, busy_ok, cancel) = match kind {
         Kind::Clone => (
             t(cx, "clone-title"),
@@ -158,7 +163,34 @@ fn open_with(
             input.update(cx, |s, cx| s.focus(window, cx));
         }
         let busy = form.read(cx).busy;
+        let ready = form.read(cx).ready(cx);
         let form_ok = form.clone();
+        let form_go = form.clone();
+        let form_cancel = form.clone();
+        // Its own buttons, so the main one waits until there is something
+        // to do.
+        let footer = DialogFooter::new()
+            .when(!busy, |d| {
+                d.child(
+                    Button::new("repo-cancel")
+                        .outline()
+                        .label(cancel.clone())
+                        .on_click(move |_, window, cx| {
+                            form_cancel.update(cx, |f, cx| f.stop_sign_in(cx));
+                            window.close_dialog(cx);
+                        }),
+                )
+            })
+            .child(
+                Button::new("repo-go")
+                    .primary()
+                    .label(if busy { busy_ok.clone() } else { ok.clone() })
+                    .loading(busy)
+                    .disabled(busy || !ready)
+                    .on_click(move |_, window, cx| {
+                        form_go.update(cx, |f, cx| f.submit(window, cx));
+                    }),
+            );
         let form_close = form.clone();
         alert
             .width(px(width))
@@ -167,20 +199,15 @@ fn open_with(
             .confirm()
             // Git is running: the dialog stays until it finishes, so a
             // half-made folder never goes unexplained.
-            .show_cancel(!busy)
+            .footer(footer)
             .keyboard(!busy)
             .close_button(!busy)
-            .ok_text(if busy { busy_ok.clone() } else { ok.clone() })
-            .cancel_text(cancel.clone())
             .on_ok(move |_, window, cx| {
                 form_ok.update(cx, |f, cx| f.submit(window, cx));
                 false
             })
             .on_close(move |_, _, cx| {
-                // A sign-in waiting in the browser stops with the form.
-                if let Some(p) = form_close.read(cx).picker.clone() {
-                    p.update(cx, |p, _| p.stop());
-                }
+                form_close.update(cx, |f, cx| f.stop_sign_in(cx));
             })
     });
 }
@@ -219,15 +246,8 @@ impl NewRepoForm {
                     InputEvent::PressEnter { .. } => this.submit(window, cx),
                     InputEvent::Change => {
                         this.error = None;
-                        let typed = this.name.read(cx).value().to_string();
-                        if typed == this.auto_name {
-                            let guess =
-                                setup::folder_name(&url.read(cx).value()).unwrap_or_default();
-                            if guess != typed {
-                                this.auto_name = guess.clone();
-                                this.name.update(cx, |s, cx| s.set_value(guess, window, cx));
-                            }
-                        }
+                        let guess = setup::folder_name(&url.read(cx).value()).unwrap_or_default();
+                        this.fill_name(guess, window, cx);
                         cx.notify();
                     }
                     _ => {}
@@ -239,6 +259,7 @@ impl NewRepoForm {
             url,
             picker: None,
             from_github: false,
+            picked: None,
             github_add,
             name,
             on_github: false,
@@ -258,6 +279,32 @@ impl NewRepoForm {
         this
     }
 
+    /// A sign-in waiting in the browser stops with the form.
+    fn stop_sign_in(&self, cx: &mut App) {
+        if let Some(p) = self.picker.clone() {
+            p.update(cx, |p, _| p.stop());
+        }
+    }
+
+    /// Cloning from GitHub with no account to show yet: connecting one is
+    /// all there is to do.
+    fn connecting(&self, cx: &App) -> bool {
+        self.from_github
+            && !self
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.read(cx).is_connected())
+    }
+
+    /// Whether everything needed to clone or create is filled in.
+    fn ready(&self, cx: &App) -> bool {
+        let github = !self.on_github || self.github.as_ref().is_some_and(|g| g.chosen().is_some());
+        !self.name.read(cx).value().trim().is_empty()
+            && self.address(cx).is_none_or(|a| !a.is_empty())
+            && !self.connecting(cx)
+            && github
+    }
+
     /// Switches between "From GitHub" and "Address".
     fn show_github(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.from_github = on;
@@ -270,24 +317,48 @@ impl NewRepoForm {
                 window,
                 |this: &mut Self, _, p: &Picked, window, cx| {
                     this.error = None;
-                    // A new pick replaces a name filled in from an earlier one.
-                    let typed = this.name.read(cx).value().to_string();
-                    if typed == this.auto_name {
-                        this.auto_name = p.name.clone();
-                        let name = p.name.clone();
-                        this.name.update(cx, |s, cx| s.set_value(name, window, cx));
-                    }
-                    if let Some(url) = &this.url {
-                        let value = p.url.clone();
-                        url.update(cx, |s, cx| s.set_value(value, window, cx));
-                    }
+                    this.picked = Some((p.url.clone(), p.name.clone()));
+                    this.fill_name(p.name.clone(), window, cx);
                     cx.notify();
                 },
             );
             self._subscriptions.push(sub);
+            // Connecting or leaving an account changes the rest of the form.
+            self._subscriptions
+                .push(cx.observe(&picker, |_, _, cx| cx.notify()));
             self.picker = Some(picker);
         }
+        // The name follows the side being shown.
+        let guess = if on {
+            self.picked.as_ref().map(|(_, name)| name.clone())
+        } else {
+            self.address(cx).and_then(|a| setup::folder_name(&a))
+        };
+        self.fill_name(guess.unwrap_or_default(), window, cx);
         cx.notify();
+    }
+
+    /// Fills in the folder name, unless the person typed another.
+    fn fill_name(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.name.read(cx).value().to_string();
+        if typed == self.auto_name && typed != name {
+            self.auto_name = name.clone();
+            self.name.update(cx, |s, cx| s.set_value(name, window, cx));
+        }
+    }
+
+    /// Cloning: the address of the side being shown, empty while there is
+    /// none. `None` when creating.
+    fn address(&self, cx: &App) -> Option<String> {
+        let typed = self.url.as_ref()?;
+        Some(if self.from_github {
+            self.picked
+                .as_ref()
+                .map(|(url, _)| url.clone())
+                .unwrap_or_default()
+        } else {
+            typed.read(cx).value().trim().to_string()
+        })
     }
 
     /// Creating: switches between "only here" and "also on GitHub"; the
@@ -376,18 +447,11 @@ impl NewRepoForm {
         if self.busy {
             return;
         }
-        let url = self
-            .url
-            .as_ref()
-            .map(|u| u.read(cx).value().trim().to_string());
+        let url = self.address(cx);
         let name = self.name.read(cx).value().trim().to_string();
-        // Enter in the token field also reaches the dialog's button: while
-        // not connected there is nothing to clone yet.
-        let connected = self
-            .picker
-            .as_ref()
-            .is_some_and(|p| p.read(cx).is_connected());
-        if self.from_github && !connected {
+        // Enter in the token field also reaches the dialog: while not
+        // connected there is nothing to clone yet.
+        if self.connecting(cx) {
             return;
         }
         // Creating on GitHub: the account and owner it goes to.
@@ -670,53 +734,118 @@ impl Render for NewRepoForm {
         let github_target =
             (self.kind == Kind::Create && self.on_github).then(|| self.render_github_target(cx));
         let theme = cx.theme();
-        let (muted_fg, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
+        let (muted_fg, danger, border, radius) = (
+            theme.muted_foreground,
+            theme.danger,
+            theme.border,
+            theme.radius,
+        );
         let dark = theme.is_dark();
         let busy = self.busy;
         let label = |id: &str| div().text_xs().text_color(muted_fg).child(t(cx, id));
         let progress = self.progress.lock().map(|p| p.clone()).unwrap_or_default();
         let typed = self.name.read(cx).value().trim().to_string();
-        let where_to = (!typed.is_empty()).then(|| self.parent.join(&typed));
-        v_flex()
+        let connecting = self.connecting(cx);
+        let address_missing = self.address(cx).is_some_and(|a| a.is_empty());
+        // Where it will be, or what is still missing.
+        let summary = if address_missing {
+            let id = if self.from_github {
+                "gh-pick-one"
+            } else {
+                "clone-url-empty"
+            };
+            t(cx, id)
+        } else if typed.is_empty() {
+            t(cx, "repo-name-missing")
+        } else {
+            let path = display_path(&self.parent.join(&typed));
+            ta(cx, "repo-will-be", [("path", path.into())])
+        };
+        // A row of its own keeps a segmented bar as wide as its options.
+        let modes = match self.kind {
+            Kind::Clone => TabBar::new("clone-mode")
+                .segmented()
+                .selected_index(if self.from_github { 0 } else { 1 })
+                .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                    if !this.busy {
+                        this.show_github(*ix == 0, window, cx);
+                    }
+                }))
+                .child(Tab::new().label(t(cx, "clone-from-github")))
+                .child(Tab::new().label(t(cx, "clone-from-address"))),
+            Kind::Create => TabBar::new("create-mode")
+                .segmented()
+                .selected_index(if self.on_github { 1 } else { 0 })
+                .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                    if !this.busy {
+                        this.show_create_on_github(*ix == 1, cx);
+                    }
+                }))
+                .child(Tab::new().label(t(cx, "create-only-here")))
+                .child(Tab::new().label(t(cx, "create-on-github"))),
+        };
+        // Which folder, and its name inside it: one line, like a path.
+        let destination = h_flex()
             .gap_3()
+            .items_end()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(label("repo-parent"))
+                    .child(
+                        h_flex()
+                            .h_8()
+                            .pl_2()
+                            .pr_1()
+                            .gap_2()
+                            .rounded(radius)
+                            .border_1()
+                            .border_color(border)
+                            .child(
+                                Icon::new(IconName::Folder)
+                                    .small()
+                                    .flex_none()
+                                    .text_color(muted_fg),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .truncate()
+                                    .child(display_path(&self.parent)),
+                            )
+                            .child(
+                                Button::new("repo-parent-pick")
+                                    .xsmall()
+                                    .ghost()
+                                    .label(t(cx, "repo-parent-change"))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.pick_parent(window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_none()
+                    .w(relative(0.38))
+                    .gap_1()
+                    .child(label("repo-name"))
+                    .child(Input::new(&self.name).disabled(busy)),
+            );
+        v_flex()
+            .gap_4()
             .pt_1()
-            .when(self.kind == Kind::Clone, |d| {
-                let from_github = self.from_github;
-                d.child(
-                    TabBar::new("clone-mode")
-                        .segmented()
-                        .small()
-                        .selected_index(if from_github { 0 } else { 1 })
-                        .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                            if !this.busy {
-                                this.show_github(*ix == 0, window, cx);
-                            }
-                        }))
-                        .child(Tab::new().label(t(cx, "clone-from-github")))
-                        .child(Tab::new().label(t(cx, "clone-from-address"))),
-                )
-            })
+            .child(h_flex().child(modes))
             .when_some(
                 self.picker.clone().filter(|_| self.from_github),
                 |d, picker| d.child(picker),
             )
-            .when(self.kind == Kind::Create, |d| {
-                let on = self.on_github;
-                d.child(
-                    TabBar::new("create-mode")
-                        .segmented()
-                        .small()
-                        .selected_index(if on { 1 } else { 0 })
-                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                            if !this.busy {
-                                this.show_create_on_github(*ix == 1, cx);
-                            }
-                        }))
-                        .child(Tab::new().label(t(cx, "create-only-here")))
-                        .child(Tab::new().label(t(cx, "create-on-github"))),
-                )
-                .children(github_target)
-            })
+            .children(github_target)
             .when_some(self.url.clone().filter(|_| !self.from_github), |d, url| {
                 d.child(
                     v_flex()
@@ -725,60 +854,28 @@ impl Render for NewRepoForm {
                         .child(Input::new(&url).disabled(busy)),
                 )
             })
-            .child(
-                v_flex().gap_1().child(label("repo-parent")).child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(border)
-                                .text_sm()
-                                .truncate()
-                                .child(display_path(&self.parent)),
-                        )
-                        .child(
-                            Button::new("repo-parent-pick")
-                                .small()
-                                .outline()
-                                .label(t(cx, "repo-parent-change"))
-                                .disabled(busy)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.pick_parent(window, cx)),
-                                ),
-                        ),
-                ),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(label("repo-name"))
-                    .child(Input::new(&self.name).disabled(busy)),
-            )
-            .when_some(where_to, |d, path| {
-                d.child(div().text_xs().text_color(muted_fg).truncate().child(ta(
-                    cx,
-                    "repo-will-be",
-                    [("path", display_path(&path).into())],
-                )))
-            })
-            .when(busy && self.kind == Kind::Clone, |d| {
+            .when(!connecting, |d| {
                 d.child(
-                    h_flex()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(muted_fg)
-                        .child(Spinner::new().xsmall().color(base_blue(dark)))
-                        .child(div().min_w_0().truncate().child(if progress.is_empty() {
-                            t(cx, "clone-starting")
-                        } else {
-                            progress
-                        })),
+                    v_flex().gap_2().child(destination).child(
+                        // One line that says how it goes: its place does
+                        // not move while cloning.
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .when(busy, |d| {
+                                d.child(Spinner::new().xsmall().color(base_blue(dark)))
+                            })
+                            .child(div().min_w_0().truncate().child(
+                                if !busy || self.kind == Kind::Create {
+                                    summary
+                                } else if progress.is_empty() {
+                                    t(cx, "clone-starting")
+                                } else {
+                                    progress
+                                },
+                            )),
+                    ),
                 )
             })
             .when_some(self.error.clone(), |d, e| {

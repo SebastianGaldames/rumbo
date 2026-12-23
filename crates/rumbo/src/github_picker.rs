@@ -963,7 +963,7 @@ impl GithubPicker {
     /// Two columns: on the left whose repositories to show (the accounts,
     /// then the chosen account's own and shared ones, then its
     /// organizations); on the right a filter and the repositories.
-    fn render_connected(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_connected(&self, height: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let Phase::Connected {
             account,
             orgs,
@@ -986,14 +986,13 @@ impl GithubPicker {
         let accent = base_blue(dark);
 
         let heading = |text: String| {
-            div()
+            h_flex()
+                .h_6()
                 .px_2()
-                .pt_3()
-                .pb_1()
                 .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(muted_fg)
-                .child(text.to_uppercase())
+                .child(div().flex_1().min_w_0().truncate().child(text))
         };
         let item = |id: ElementId, icon: Icon, label: String, selected: bool| {
             h_flex()
@@ -1016,7 +1015,8 @@ impl GithubPicker {
                 .child(div().flex_1().min_w_0().truncate().child(label))
         };
 
-        // Accounts.
+        // Accounts. The one in use has a check, not the blue of the chosen
+        // list below: two blue rows looked like two choices of one kind.
         let accounts = self
             .connection
             .as_ref()
@@ -1033,9 +1033,13 @@ impl GithubPicker {
                 };
                 item(
                     ("gh-acc", i).into(),
-                    Icon::new(IconName::CircleUser),
+                    Icon::new(if selected {
+                        IconName::Check
+                    } else {
+                        IconName::CircleUser
+                    }),
                     a.login.clone(),
-                    selected,
+                    false,
                 )
                 .child(
                     div()
@@ -1053,14 +1057,12 @@ impl GithubPicker {
                 .into_any_element()
             })
             .collect();
-        let add_row = item(
-            "gh-acc-add".into(),
-            Icon::new(IconName::Plus),
-            t(cx, "gh-add-account"),
-            false,
-        )
-        .text_color(muted_fg)
-        .on_click(cx.listener(|this, _, _, cx| this.show_add(cx)));
+        let add_account = Button::new("gh-acc-add")
+            .xsmall()
+            .ghost()
+            .icon(IconName::Plus)
+            .tooltip(t(cx, "gh-add-account"))
+            .on_click(cx.listener(|this, _, _, cx| this.show_add(cx)));
 
         // The chosen account's repositories.
         let mine = item(
@@ -1113,23 +1115,36 @@ impl GithubPicker {
         let side = v_flex()
             .id("gh-side")
             .flex_none()
-            .w(px(210.0))
+            .w(px(232.0))
             .h_full()
-            .p_1()
+            .p_2()
+            .gap_3()
             .border_r_1()
             .border_color(border)
             .bg(sidebar)
             .overflow_y_scroll()
-            .child(heading(t(cx, "gh-side-accounts")))
-            .child(v_flex().gap_0p5().children(account_rows).child(add_row))
-            .child(heading(ta(
-                cx,
-                "gh-side-repos-of",
-                [("login", account.login.clone().into())],
-            )))
-            .child(v_flex().gap_0p5().child(mine).child(shared))
-            .child(heading(t(cx, "gh-side-orgs")))
-            .child(org_rows);
+            .child(
+                v_flex()
+                    .flex_none()
+                    .gap_0p5()
+                    .child(heading(t(cx, "gh-side-accounts")).child(add_account))
+                    .children(account_rows),
+            )
+            .child(
+                v_flex()
+                    .flex_none()
+                    .gap_0p5()
+                    .child(heading(t(cx, "gh-side-repos")))
+                    .child(mine)
+                    .child(shared),
+            )
+            .child(
+                v_flex()
+                    .flex_none()
+                    .gap_0p5()
+                    .child(heading(t(cx, "gh-side-orgs")))
+                    .child(org_rows),
+            );
 
         // A fine-grained `gh` token hides organizations: say why and offer
         // the browser sign-in, which gives `gh` a full login.
@@ -1152,7 +1167,7 @@ impl GithubPicker {
         });
         let filter = self.filter.read(cx).value().to_lowercase();
         let list: AnyElement = match repos {
-            None => crate::skeletons::list(7),
+            None => crate::skeletons::list(8),
             Some(Err(e)) => div()
                 .p_3()
                 .text_sm()
@@ -1187,72 +1202,83 @@ impl GithubPicker {
                     // The owner is plain from the column for the person's
                     // own and an organization's; shared ones show it.
                     let full = *owner == Owner::Shared;
-                    let rows = shown.into_iter().enumerate().map(|(i, r)| {
-                        let selected = self.selected.as_deref() == Some(r.full_name.as_str());
-                        let picked = (r.full_name.clone(), r.clone_url.clone(), r.name.clone());
-                        v_flex()
-                            .id(("gh-repo", i))
-                            .px_2()
-                            .py_1p5()
-                            .gap_0p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .when(selected, |d| d.bg(selected_bg))
-                            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.selected = Some(picked.0.clone());
-                                cx.emit(Picked {
-                                    url: picked.1.clone(),
-                                    name: picked.2.clone(),
-                                });
-                                cx.notify();
-                            }))
-                            .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .text_sm()
-                                    .text_color(fg)
-                                    .child(div().truncate().child(if full {
-                                        r.full_name.clone()
+                    let rows =
+                        shown.into_iter().enumerate().map(|(i, r)| {
+                            let selected = self.selected.as_deref() == Some(r.full_name.as_str());
+                            let picked = (r.full_name.clone(), r.clone_url.clone(), r.name.clone());
+                            // One line each, all as tall: name, description, age.
+                            h_flex()
+                                .id(("gh-repo", i))
+                                .h_8()
+                                .px_2()
+                                .gap_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .when(selected, |d| d.bg(selected_bg))
+                                .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.selected = Some(picked.0.clone());
+                                    cx.emit(Picked {
+                                        url: picked.1.clone(),
+                                        name: picked.2.clone(),
+                                    });
+                                    cx.notify();
+                                }))
+                                .child(
+                                    Icon::new(if r.private {
+                                        crate::icons::PRIVATE
                                     } else {
-                                        r.name.clone()
-                                    }))
-                                    .when(r.private, |d| {
-                                        d.child(
-                                            Icon::new(crate::icons::PRIVATE)
-                                                .xsmall()
-                                                .text_color(muted_fg),
-                                        )
+                                        crate::icons::BROWSER
                                     })
-                                    .when(r.archived, |d| {
-                                        d.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(muted_fg)
-                                                .child(t(cx, "gh-archived")),
-                                        )
-                                    })
-                                    .child(div().flex_1())
-                                    .when_some(r.pushed, |d, p| {
-                                        d.child(
-                                            div()
-                                                .flex_none()
-                                                .text_xs()
-                                                .text_color(muted_fg)
-                                                .child(i18n.ago(p)),
-                                        )
-                                    }),
-                            )
-                            .when(!r.description.is_empty(), |d| {
-                                d.child(
+                                    .xsmall()
+                                    .flex_none()
+                                    .text_color(if selected { accent } else { muted_fg }),
+                                )
+                                .child(
                                     div()
+                                        .flex_none()
+                                        .max_w(relative(0.6))
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(fg)
+                                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                                        .child(if full {
+                                            r.full_name.clone()
+                                        } else {
+                                            r.name.clone()
+                                        }),
+                                )
+                                .when(r.archived, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .px_1()
+                                            .rounded_sm()
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .bg(border.opacity(0.5))
+                                            .child(t(cx, "gh-archived")),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_xs()
                                         .text_color(muted_fg)
-                                        .truncate()
                                         .child(r.description.clone()),
                                 )
-                            })
-                    });
+                                .when_some(r.pushed, |d, p| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .child(i18n.ago(p)),
+                                    )
+                                })
+                        });
                     div()
                         .id("gh-repos")
                         .flex_1()
@@ -1270,10 +1296,14 @@ impl GithubPicker {
             .gap_2()
             .p_2()
             .children(limited)
-            .child(Input::new(&self.filter).small().cleanable(true))
+            .child(
+                Input::new(&self.filter)
+                    .cleanable(true)
+                    .prefix(Icon::new(IconName::Search).small().text_color(muted_fg)),
+            )
             .child(list);
         h_flex()
-            .h(px(320.0))
+            .h(height)
             .rounded_md()
             .border_1()
             .border_color(border)
@@ -1285,7 +1315,7 @@ impl GithubPicker {
 }
 
 impl Render for GithubPicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (danger, muted_fg) = (cx.theme().danger, cx.theme().muted_foreground);
         let body = match &self.phase {
             Phase::Checking => crate::skeletons::list(2),
@@ -1295,7 +1325,13 @@ impl Render for GithubPicker {
                 self.render_waiting(code, url.clone(), cx)
             }
             Phase::Connected { .. } if self.manage => self.render_manage(cx),
-            Phase::Connected { .. } => self.render_connected(cx),
+            Phase::Connected { .. } => {
+                // Shorter in a low window, so the rest of the clone form
+                // still fits under it.
+                let height =
+                    (window.viewport_size().height - px(300.0)).clamp(px(180.0), px(384.0));
+                self.render_connected(height, cx)
+            }
         };
         v_flex()
             .gap_2()
