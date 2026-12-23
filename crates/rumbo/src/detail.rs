@@ -1,4 +1,5 @@
-//! Right panel for a commit: its message, author, files and diffs. The
+//! Right panel for a commit: its message, author and files; the diffs show
+//! only when it is large. The
 //! uncommitted changes have their own panel (`changes`).
 
 use std::path::PathBuf;
@@ -6,7 +7,6 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -14,7 +14,10 @@ use gpui_kit::*;
 use rumbo_core::{CommitDetail, FileChange, FileDiff};
 use rumbo_diff::{Kind, RichLine, Row as DiffRow};
 
-use crate::diff_tools::{expand_button, full_rows, mode_toggle};
+use crate::diff_tools::{
+    expand_button, file_button, full_rows, mode_toggle, open_large, panel_tools,
+};
+use crate::smooth::SmoothScroll as _;
 use crate::state::{i18n, t, ta};
 use crate::theme::{change_color, change_label, change_letter, diff_bg};
 
@@ -154,6 +157,12 @@ impl DetailPanel {
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    fn set_whole(&mut self, whole: bool, cx: &mut Context<Self>) {
+        self.whole = whole;
+        self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -396,37 +405,62 @@ impl DetailPanel {
                             .text_color(color)
                             .child(t(cx, change_label(f.kind))),
                     )
+                    .when(!self.big, |d| {
+                        let entity = cx.entity();
+                        d.child(file_button(i, cx, move |window, cx| {
+                            let focus = entity.update(cx, |this, cx| {
+                                this.select_file(i, cx);
+                                this.focus.clone()
+                            });
+                            open_large(&focus, window, cx);
+                        }))
+                    })
             })
             .collect();
         v_flex()
-            .flex_none()
+            .flex_1()
+            .min_h_0()
             .border_t_1()
-            .border_b_1()
             .border_color(border)
             .child(
-                div()
-                    .px_4()
+                h_flex()
+                    .flex_none()
+                    .pl_4()
+                    .pr_3()
                     .pt_2()
                     .pb_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted_fg)
-                    .child(format!("{} · {}", t(cx, "detail-files"), files.len())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted_fg)
+                            .child(format!("{} · {}", t(cx, "detail-files"), files.len())),
+                    )
+                    .when(!self.big && self.file.is_some(), |d| {
+                        d.child(panel_tools(
+                            self.whole,
+                            &self.focus,
+                            cx,
+                            cx.listener(|this, whole: &bool, _, cx| this.set_whole(*whole, cx)),
+                        ))
+                    }),
             )
             .child(
                 div()
                     .relative()
-                    .max_h(px(if self.big { 4000.0 } else { 200.0 }))
+                    .flex_1()
+                    .min_h_0()
                     .child(
                         v_flex()
                             .id("files")
-                            .max_h(px(if self.big { 4000.0 } else { 200.0 }))
+                            .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.files_scroll)
                             .pb_1()
                             .children(rows),
                     )
-                    .vertical_scrollbar(&self.files_scroll),
+                    .smooth_scrollbar(&self.files_scroll),
             )
     }
 
@@ -511,11 +545,7 @@ impl DetailPanel {
                         self.whole,
                         self.big,
                         cx,
-                        cx.listener(|this, whole: &bool, _, cx| {
-                            this.whole = *whole;
-                            this.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                            cx.notify();
-                        }),
+                        cx.listener(|this, whole: &bool, _, cx| this.set_whole(*whole, cx)),
                     ))
                     .child(expand_button(
                         "detail-expand",
@@ -564,7 +594,7 @@ impl DetailPanel {
                             .flex_1()
                             .min_h_0()
                             .child(list)
-                            .vertical_scrollbar(&scroll),
+                            .smooth_scrollbar(&scroll),
                     )
                     .into_any_element()
             }
@@ -671,8 +701,7 @@ impl Render for DetailPanel {
             Content::Commit(detail) => {
                 panel = panel
                     .child(self.render_meta(&detail, cx))
-                    .child(self.render_files(&detail.files, cx))
-                    .child(div().flex_1().min_h_0().child(self.render_diff(cx)));
+                    .child(self.render_files(&detail.files, cx));
             }
         }
         panel.into_any_element()

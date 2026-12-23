@@ -10,7 +10,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -22,6 +21,7 @@ use rumbo_core::merge::{InProgress, Operation, Side};
 
 use crate::changes::shortcut_text;
 use crate::ops::{notify_ok, show_error, spawn_op};
+use crate::smooth::SmoothScroll as _;
 use crate::state::{t, ta};
 
 /// Lines of a side shown at most.
@@ -923,7 +923,7 @@ impl ConflictsPanel {
                     .pb_1()
                     .children(rows),
             )
-            .vertical_scrollbar(&self.files_scroll)
+            .smooth_scrollbar(&self.files_scroll)
     }
 
     fn render_file(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1048,7 +1048,7 @@ impl ConflictsPanel {
                                     .track_scroll(&self.scroll)
                                     .children(blocks),
                             )
-                            .vertical_scrollbar(&self.scroll),
+                            .smooth_scrollbar(&self.scroll),
                     )
                     .into_any_element()
             }

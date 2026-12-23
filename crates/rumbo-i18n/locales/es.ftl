@@ -708,6 +708,7 @@ diff-changes-only = Solo cambios
 diff-whole-file = Archivo completo
 diff-expand = Agrandar diferencias
 diff-shrink = Volver al tamaño normal
+diff-open-file = Abrir este archivo en grande
 edit-block = Editar este bloque
 edit-block-title = Editando el bloque { $number } · líneas { $from }–{ $to }
 edit-block-hint = Cambia el bloque como quieras y guarda. Lo que quede reemplaza esas líneas del archivo.

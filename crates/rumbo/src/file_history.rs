@@ -5,14 +5,15 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use rumbo_core::history::FileCommit;
 
+use crate::diff_tools::{file_button, open_large, panel_tools};
 use crate::diff_view::DiffView;
+use crate::smooth::SmoothScroll as _;
 use crate::state::{i18n, t, ta};
 
 pub enum HistoryEvent {
@@ -33,6 +34,10 @@ pub struct HistoryPanel {
     state: State,
     selected: Option<usize>,
     diff: Entity<DiffView>,
+    /// The diff takes the whole repository view.
+    big: bool,
+    /// Enlarging starts from here, since the diff is not on screen.
+    focus: FocusHandle,
     scroll: ScrollHandle,
     generation: u64,
 }
@@ -40,8 +45,10 @@ pub struct HistoryPanel {
 impl EventEmitter<HistoryEvent> for HistoryPanel {}
 
 impl HistoryPanel {
-    /// The enlarge button of the diff shows "shrink" while large.
+    /// The diff shows only while large.
     pub fn set_big(&mut self, big: bool, cx: &mut Context<Self>) {
+        self.big = big;
+        cx.notify();
         self.diff.update(cx, |d, cx| d.set_big(big, cx));
     }
 
@@ -52,6 +59,8 @@ impl HistoryPanel {
             state: State::Loading,
             selected: None,
             diff: cx.new(DiffView::new),
+            big: false,
+            focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             generation: 0,
         }
@@ -186,11 +195,12 @@ impl Render for HistoryPanel {
                         let selected = self.selected == Some(i);
                         let id = entry.commit.id.clone();
                         let renamed = entry.file.old_path.clone();
-                        v_flex()
+                        let text = v_flex().flex_1().min_w_0().gap_0p5();
+                        h_flex()
                             .id(("history-row", i))
                             .px_4()
                             .py_1()
-                            .gap_0p5()
+                            .gap_2()
                             .cursor_pointer()
                             .when(selected, |d| d.bg(active))
                             .when(!selected, |d| d.hover(move |s| s.bg(hover)))
@@ -202,48 +212,63 @@ impl Render for HistoryPanel {
                                 }
                             }))
                             .child(
-                                div()
-                                    .text_sm()
-                                    .truncate()
-                                    .child(entry.commit.subject.clone()),
+                                text.child(
+                                    div()
+                                        .text_sm()
+                                        .truncate()
+                                        .child(entry.commit.subject.clone()),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .child(div().truncate().child(entry.commit.author.clone()))
+                                        .child(
+                                            div().flex_none().child(strings.ago(entry.commit.time)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .child(entry.commit.short_id().to_string()),
+                                        )
+                                        .when_some(renamed, |d, old| {
+                                            d.child(div().truncate().child(ta(
+                                                cx,
+                                                "renamed-from",
+                                                [("path", old.into())],
+                                            )))
+                                        }),
+                                ),
                             )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child(div().truncate().child(entry.commit.author.clone()))
-                                    .child(div().flex_none().child(strings.ago(entry.commit.time)))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .font_family(cx.theme().mono_font_family.clone())
-                                            .child(entry.commit.short_id().to_string()),
-                                    )
-                                    .when_some(renamed, |d, old| {
-                                        d.child(div().truncate().child(ta(
-                                            cx,
-                                            "renamed-from",
-                                            [("path", old.into())],
-                                        )))
-                                    }),
-                            )
+                            .when(!self.big, |d| {
+                                let entity = cx.entity();
+                                d.child(file_button(i, cx, move |window, cx| {
+                                    let focus = entity.update(cx, |this, cx| {
+                                        this.select(i, cx);
+                                        this.focus.clone()
+                                    });
+                                    open_large(&focus, window, cx);
+                                }))
+                            })
                     })
                     .collect();
                 div()
                     .relative()
-                    .flex_none()
-                    .max_h(px(280.0))
+                    .when(self.big, |d| d.max_h(px(280.0)))
+                    .when(!self.big, |d| d.size_full())
                     .child(
                         v_flex()
                             .id("history-list")
-                            .max_h(px(280.0))
+                            .when(self.big, |d| d.max_h(px(280.0)))
+                            .when(!self.big, |d| d.size_full())
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .pb_1()
                             .children(rows),
                     )
-                    .vertical_scrollbar(&self.scroll)
+                    .smooth_scrollbar(&self.scroll)
                     .into_any_element()
             }
         };
@@ -254,19 +279,45 @@ impl Render for HistoryPanel {
         v_flex()
             .size_full()
             .bg(bg)
+            .track_focus(&self.focus)
             .child(header)
             .when_some(count, |d, n| {
                 d.child(
-                    div()
-                        .px_4()
+                    h_flex()
+                        .flex_none()
+                        .pl_4()
+                        .pr_3()
                         .pb_1()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(muted_fg)
-                        .child(ta(cx, "history-count", [("count", n.into())])),
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted_fg)
+                                .child(ta(cx, "history-count", [("count", n.into())])),
+                        )
+                        .when(!self.big && self.selected.is_some(), |d| {
+                            d.child(panel_tools(
+                                self.diff.read(cx).whole(),
+                                &self.focus,
+                                cx,
+                                cx.listener(|this, whole: &bool, _, cx| {
+                                    this.diff.update(cx, |d, cx| d.set_whole(*whole, cx))
+                                }),
+                            ))
+                        }),
                 )
             })
-            .child(div().border_t_1().border_color(border).child(list))
-            .child(div().flex_1().min_h_0().child(self.diff.clone()))
+            .child(
+                div()
+                    .when(self.big, |d| d.flex_none())
+                    .when(!self.big, |d| d.flex_1().min_h_0())
+                    .border_t_1()
+                    .border_color(border)
+                    .child(list),
+            )
+            .when(self.big, |d| {
+                d.child(div().flex_1().min_h_0().child(self.diff.clone()))
+            })
     }
 }

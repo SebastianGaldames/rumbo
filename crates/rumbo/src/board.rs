@@ -8,7 +8,6 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
@@ -23,10 +22,12 @@ use rumbo_core::jira::{Board, BoardCards, Card, Login, Moved, Stage};
 
 use crate::jira_account::explain;
 use crate::ops::{notify_info, notify_ok};
+use crate::smooth::SmoothScroll as _;
 use crate::state::{settings, t, ta, update_settings};
 use crate::task_delete::{self, Done};
 use crate::task_form::{TaskForm, TaskSpec};
 use crate::theme::{author_color, base_blue, initials};
+use gpui_kit::component::scroll::ScrollableElement as _;
 
 const COLUMN_WIDTH: f32 = 280.0;
 
@@ -697,7 +698,7 @@ impl BoardView {
                                         )
                                     }),
                             )
-                            .vertical_scrollbar(&self.list_scroll),
+                            .smooth_scrollbar(&self.list_scroll),
                     ),
             )
             .into_any_element()

@@ -699,6 +699,7 @@ diff-changes-only = Changes only
 diff-whole-file = Whole file
 diff-expand = Enlarge the diff
 diff-shrink = Back to normal size
+diff-open-file = Open this file large
 edit-block = Edit this block
 edit-block-title = Editing block { $number } · lines { $from }–{ $to }
 edit-block-hint = Change the block as you like and save. What you leave replaces those lines of the file.

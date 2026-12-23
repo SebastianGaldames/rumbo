@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex,
@@ -26,6 +25,7 @@ use rumbo_core::jira::{Login, Stage, card_url};
 
 use crate::board::stage_color;
 use crate::jira_account::explain;
+use crate::smooth::SmoothScroll as _;
 use crate::state::{t, ta};
 use crate::task_delete::Done;
 use crate::task_links::{LinkPicker, Picked};
@@ -893,7 +893,7 @@ impl Render for TaskView {
                             .py_1()
                             .child(body),
                     )
-                    .vertical_scrollbar(&self.scroll),
+                    .smooth_scrollbar(&self.scroll),
             )
             .when(self.busy, |d| {
                 d.child(

@@ -10,7 +10,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -23,7 +22,8 @@ use rumbo_core::{ChangeKind, FileChange, WorkingChanges};
 use rumbo_diff::RichLine;
 
 use crate::actions::*;
-use crate::diff_tools::{expand_button, mode_toggle};
+use crate::diff_tools::{expand_button, file_button, mode_toggle, open_large, panel_tools};
+use crate::smooth::SmoothScroll as _;
 
 #[path = "changes_edit.rs"]
 mod changes_edit;
@@ -199,6 +199,11 @@ impl ChangesPanel {
     /// Lays the panel out large (files beside the diff) or not.
     pub fn set_big(&mut self, big: bool, cx: &mut Context<Self>) {
         self.big = big;
+        if !big {
+            // The side panel shows no blocks: the keys act on whole files.
+            self.hunk = None;
+            self.block_edit.take_if(|b| !b.dirty);
+        }
         cx.notify();
     }
 
@@ -867,6 +872,17 @@ impl ChangesPanel {
                         ),
                 )
             })
+            .when(!self.big, |d| {
+                let (entity, path) = (cx.entity(), file.path.clone());
+                let id = index + if staged { 0 } else { 1 << 20 };
+                d.child(file_button(id, cx, move |window, cx| {
+                    let focus = entity.update(cx, |this, cx| {
+                        this.select(area, path.clone(), window, cx);
+                        this.focus.clone()
+                    });
+                    open_large(&focus, window, cx);
+                }))
+            })
             .context_menu(move |menu, _, cx| {
                 let (weak, path) = (weak.clone(), history_path.clone());
                 menu.item(
@@ -931,6 +947,16 @@ impl ChangesPanel {
                             Area::Unstaged => this.stage_all(w, cx),
                         })),
                 )
+            })
+            .when(area == Area::Staged && !self.big, |d| {
+                // Edits not saved must not stay hidden in the large view.
+                d.children(self.is_dirty().then(|| self.save_controls(cx)).flatten())
+                    .child(panel_tools(
+                        self.whole,
+                        &self.focus,
+                        cx,
+                        cx.listener(|this, whole: &bool, w, cx| this.set_whole(*whole, w, cx)),
+                    ))
             })
     }
 
@@ -1022,10 +1048,9 @@ impl ChangesPanel {
         }
         col = col.children(self.file_rows(Area::Unstaged, &work.unstaged, cx));
         div()
-            .flex_none()
+            .flex_1()
+            .min_h_0()
             .relative()
-            .when(!self.big, |d| d.max_h(relative(0.42)))
-            .when(self.big, |d| d.flex_1().min_h_0())
             .border_b_1()
             .border_color(border)
             .child(
@@ -1037,7 +1062,7 @@ impl ChangesPanel {
                     .track_scroll(&self.files_scroll)
                     .child(col),
             )
-            .vertical_scrollbar(&self.files_scroll)
+            .smooth_scrollbar(&self.files_scroll)
     }
 
     fn render_diff(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1283,7 +1308,7 @@ impl ChangesPanel {
                     .flex_1()
                     .min_h_0()
                     .child(list)
-                    .vertical_scrollbar(&scroll),
+                    .smooth_scrollbar(&scroll),
             )
             .into_any_element()
     }
@@ -1472,7 +1497,6 @@ impl Render for ChangesPanel {
                 )
                 .on_action(cx.listener(|this, _: &SelectNext, w, cx| this.move_selection(1, w, cx)))
                 .child(self.render_files(cx))
-                .child(div().flex_1().min_h_0().child(self.render_diff(cx)))
                 .into_any_element()
         };
         v_flex()
