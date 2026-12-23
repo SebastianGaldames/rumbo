@@ -14,12 +14,13 @@
 //! Addresses with a user name in them (`https://me@github.com/...`) and SSH
 //! addresses are left alone: the person chose how to sign in there.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::account::{self, Account, Connection};
+use crate::account::{self, Account, AccountError, Connection};
 use crate::forge::parse_remote_url;
 
 /// The account and token for one `git` run.
@@ -112,16 +113,28 @@ fn choose(repo: &str, accounts: &[Account], can: &dyn Fn(&Account) -> bool) -> O
     accounts.iter().find(|a| can(a)).cloned()
 }
 
-/// Whether `account` may push to (`write`) or read `owner/name`.
-fn allowed(account: &Account, repo: &str, write: bool) -> bool {
-    let Ok(v) = account::api_object(account, &format!("repos/{repo}")) else {
-        return false;
+/// Whether `account` may push to (`write`) or read `owner/name`; `None`
+/// when GitHub could not be reached.
+fn allowed(account: &Account, repo: &str, write: bool) -> Option<bool> {
+    let v = match account::api_object(account, &format!("repos/{repo}")) {
+        Ok(v) => v,
+        Err(AccountError::Network(_)) => return None,
+        Err(_) => return Some(false),
     };
     let permission = if write { "push" } else { "pull" };
-    v.get("permissions")
+    let answer = v
+        .get("permissions")
         .and_then(|p| p.get(permission))
-        .and_then(|p| p.as_bool())
-        .unwrap_or(!write)
+        .and_then(|p| p.as_bool());
+    Some(answer.unwrap_or(!write))
+}
+
+/// Whether two connections have the same accounts.
+fn same_accounts(a: &Connection, b: &Connection) -> bool {
+    a.accounts
+        .iter()
+        .map(Account::id)
+        .eq(b.accounts.iter().map(Account::id))
 }
 
 fn connection(logins: &[String]) -> Connection {
@@ -136,6 +149,15 @@ fn connection(logins: &[String]) -> Connection {
     }
     let c = account::connection(logins);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    // An account came or went: "none fits" (or the one that did) may no
+    // longer be true.
+    if cache
+        .connection
+        .as_ref()
+        .is_some_and(|(_, _, old)| !same_accounts(old, &c))
+    {
+        cache.chosen.clear();
+    }
     cache.connection = Some((Instant::now(), logins.to_vec(), c.clone()));
     c
 }
@@ -164,14 +186,21 @@ pub fn for_url(url: &str, logins: &[String], write: bool) -> Option<GitAuth> {
             .cloned()?,
         None => {
             let owner = repo.split('/').next().unwrap_or_default();
+            let unreached = Cell::new(false);
             let found = choose(&repo, &connection.for_owner(owner), &|a| {
-                allowed(a, &repo, write)
+                allowed(a, &repo, write).unwrap_or_else(|| {
+                    unreached.set(true);
+                    false
+                })
             });
-            CACHE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .chosen
-                .insert(key, found.as_ref().map(|a| a.login.clone()));
+            // Without an answer from GitHub, ask again next time.
+            if !unreached.get() {
+                CACHE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .chosen
+                    .insert(key, found.as_ref().map(|a| a.login.clone()));
+            }
             found?
         }
     };

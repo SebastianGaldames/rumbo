@@ -61,6 +61,9 @@ pub struct ConflictsPanel {
     branch: Option<String>,
     selected: Option<String>,
     file: FileState,
+    /// The chosen file's text as Rumbo last read or wrote it, to notice
+    /// changes made outside.
+    on_disk: String,
     /// The block the keyboard acts on.
     current: usize,
     scroll: ScrollHandle,
@@ -91,6 +94,7 @@ impl ConflictsPanel {
             branch: None,
             selected: None,
             file: FileState::None,
+            on_disk: String::new(),
             current: 0,
             scroll: ScrollHandle::new(),
             files_scroll: ScrollHandle::new(),
@@ -160,14 +164,20 @@ impl ConflictsPanel {
                     Ok(bytes) if bytes[..bytes.len().min(8000)].contains(&0) => {
                         FileState::NoMarkers
                     }
-                    Ok(bytes) => {
-                        let file = ConflictFile::parse(&String::from_utf8_lossy(&bytes));
-                        if file.blocks() == 0 {
-                            FileState::NoMarkers
-                        } else {
-                            FileState::Ready(file)
+                    Ok(bytes) => match String::from_utf8(bytes) {
+                        Ok(text) => {
+                            let file = ConflictFile::parse(&text);
+                            this.on_disk = text;
+                            if file.blocks() == 0 {
+                                FileState::NoMarkers
+                            } else {
+                                FileState::Ready(file)
+                            }
                         }
-                    }
+                        // Another encoding: writing it back would spoil
+                        // every accent in the file.
+                        Err(_) => FileState::NoMarkers,
+                    },
                     // Deleted on one side: nothing in the folder.
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileState::NoMarkers,
                     Err(e) => FileState::Failed(e.to_string()),
@@ -190,6 +200,9 @@ impl ConflictsPanel {
 
     /// Resolves block `index` and writes the file.
     fn resolve(&mut self, index: usize, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let Some(file) = self.file_mut() else {
             return;
         };
@@ -222,10 +235,23 @@ impl ConflictsPanel {
     }
 
     fn undo(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         if let Some(file) = self.file_mut() {
             file.unresolve(index);
             self.current = index;
             self.after_change(w, cx);
+        }
+    }
+
+    /// Text from an editor with the file's own line endings.
+    fn with_file_endings(&self, text: &str) -> String {
+        let text = text.replace("\r\n", "\n");
+        if self.on_disk.contains("\r\n") {
+            text.replace('\n', "\r\n")
+        } else {
+            text
         }
     }
 
@@ -250,11 +276,18 @@ impl ConflictsPanel {
     ) {
         let repo = self.repo.clone();
         let name = path.clone();
+        let expected = std::mem::replace(&mut self.on_disk, text.clone());
+        let changed = t(cx, "conflict-changed");
         self.busy = true;
         spawn_op(
             w,
             cx,
             move || {
+                // Edited in another program meanwhile: that work stays.
+                let now = std::fs::read(repo.join(&path)).unwrap_or_default();
+                if now != expected.as_bytes() {
+                    return Err(rumbo_core::Error::Read(changed));
+                }
                 std::fs::write(repo.join(&path), text)
                     .map_err(|e| rumbo_core::Error::Git(e.to_string()))?;
                 if resolve {
@@ -274,7 +307,13 @@ impl ConflictsPanel {
                         cx.emit(ConflictsEvent::Changed);
                     }
                     Ok(()) => {}
-                    Err(e) => show_error(w, t(cx, "error-title-conflict"), &e, cx),
+                    Err(e) => {
+                        show_error(w, t(cx, "error-title-conflict"), &e, cx);
+                        // Show the file as it is now.
+                        if this.selected.as_ref() == Some(&name) {
+                            this.select(name, cx);
+                        }
+                    }
                 }
                 cx.notify();
             },
@@ -443,11 +482,15 @@ impl ConflictsPanel {
         cx: &mut Context<Self>,
     ) {
         match index {
-            Some(i) => self.resolve(i, Choice::Text(value), w, cx),
+            Some(i) => {
+                let text = self.with_file_endings(&value);
+                self.resolve(i, Choice::Text(text), w, cx)
+            }
             None => {
                 let Some(path) = self.selected.clone() else {
                     return;
                 };
+                let value = self.with_file_endings(&value);
                 let parsed = ConflictFile::parse(&value);
                 let done = parsed.blocks() == 0;
                 self.file = if done {

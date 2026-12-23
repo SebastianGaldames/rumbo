@@ -87,6 +87,34 @@ pub fn classify(path: &Path, workdir: &Path, git_dir: &Path) -> Changes {
     Changes::default()
 }
 
+/// The Git folder with the branches: `git_dir` itself, or the main
+/// repository's for a linked worktree (its `commondir` file says where).
+fn common_dir(git_dir: &Path) -> PathBuf {
+    std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .and_then(|rel| std::path::absolute(git_dir.join(rel.trim())).ok())
+        .and_then(|dir| normalized(&dir))
+        .unwrap_or_else(|| git_dir.to_path_buf())
+}
+
+/// `path` without `..` parts, so it can be compared with the paths of
+/// events.
+fn normalized(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
 /// Keeps watching while alive. Dropping it stops the watch.
 pub struct RepoWatcher {
     _watcher: notify::RecommendedWatcher,
@@ -105,16 +133,30 @@ pub fn watch(
     watcher
         .watch(workdir, RecursiveMode::Recursive)
         .map_err(fail)?;
+    let common = common_dir(git_dir);
     if !git_dir.starts_with(workdir) {
         watcher
             .watch(git_dir, RecursiveMode::Recursive)
             .map_err(fail)?;
     }
+    if common != git_dir && !common.starts_with(workdir) {
+        // Only what says where branches are: the folder also has every
+        // object of the main repository.
+        watcher
+            .watch(&common, RecursiveMode::NonRecursive)
+            .map_err(fail)?;
+        let refs = common.join("refs");
+        if refs.is_dir() {
+            watcher
+                .watch(&refs, RecursiveMode::Recursive)
+                .map_err(fail)?;
+        }
+    }
     let workdir: PathBuf = workdir.to_path_buf();
     let git_dir: PathBuf = git_dir.to_path_buf();
     std::thread::Builder::new()
         .name("rumbo-watch".into())
-        .spawn(move || debounce(rx, &workdir, &git_dir, on_change))
+        .spawn(move || debounce(rx, &workdir, &git_dir, &common, on_change))
         .map_err(|e| Error::Read(e.to_string()))?;
     Ok(RepoWatcher { _watcher: watcher })
 }
@@ -123,6 +165,7 @@ fn debounce(
     rx: mpsc::Receiver<notify::Result<notify::Event>>,
     workdir: &Path,
     git_dir: &Path,
+    common: &Path,
     on_change: impl Fn(Changes),
 ) {
     let event_changes = |event: notify::Result<notify::Event>| {
@@ -131,7 +174,12 @@ fn debounce(
             && !event.kind.is_access()
         {
             for path in &event.paths {
-                changes.add(classify(path, workdir, git_dir));
+                let mut change = classify(path, workdir, git_dir);
+                if !change.any() && common != git_dir {
+                    // The main repository's index is not this worktree's.
+                    change.refs = classify(path, common, common).refs;
+                }
+                changes.add(change);
             }
         }
         changes
@@ -208,5 +256,30 @@ mod tests {
         assert!(!got.refs);
         drop(watcher);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_linked_worktree_notices_its_commits() {
+        use crate::test_repo::TempRepo;
+        let main = TempRepo::new("watch-worktree");
+        main.write("a.txt", "a\n");
+        main.commit("first");
+        let linked = TempRepo(main.0.with_extension("linked"));
+        let _ = std::fs::remove_dir_all(&linked.0);
+        let folder = linked.0.to_string_lossy().into_owned();
+        main.git(&["worktree", "add", "--quiet", "-b", "side", &folder]);
+        let git_dir = PathBuf::from(linked.git(&["rev-parse", "--absolute-git-dir"]).trim());
+        assert_ne!(common_dir(&git_dir), git_dir);
+        let (tx, rx) = mpsc::channel();
+        let _watcher = watch(&linked.0, &git_dir, move |c| {
+            let _ = tx.send(c);
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        linked.git(&["commit", "--quiet", "--allow-empty", "-m", "second"]);
+        let mut got = Changes::default();
+        while !got.refs {
+            got.add(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        }
     }
 }

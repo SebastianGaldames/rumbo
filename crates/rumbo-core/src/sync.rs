@@ -212,7 +212,11 @@ fn remote_run(
     use crate::problem::{Problem, explain};
     match explain(&output.combined()) {
         Problem::AuthFailed | Problem::RemoteNotFound => {
-            if let Ok(url) = run(repo, &["remote", "get-url", remote.unwrap_or("origin")]) {
+            let name = remote
+                .map(str::to_string)
+                .or_else(|| upstream(repo).map(|u| u.remote))
+                .unwrap_or_else(|| "origin".into());
+            if let Ok(url) = run(repo, &["remote", "get-url", &name]) {
                 git_auth::forget(url.trim());
             }
             run_progress_as(repo, args, None, progress)
