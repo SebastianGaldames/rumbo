@@ -3,17 +3,22 @@
 mod about;
 mod actions;
 mod app_page;
+mod board;
+mod branch_prefix;
 mod changes;
 mod compare;
 mod conflicts;
 mod detail;
 mod diff_tools;
 mod diff_view;
+mod editors;
 mod file_history;
 mod github_picker;
 mod graph_paint;
 mod icons;
 mod jira_account;
+mod jira_link;
+mod open_in;
 mod ops;
 mod palette;
 mod pr_form;
@@ -28,6 +33,9 @@ mod splash;
 mod start;
 mod state;
 mod summary;
+mod task_delete;
+mod task_form;
+mod task_view;
 mod terminal;
 mod theme;
 mod updater;
@@ -55,6 +63,9 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             actions::bind_keys(cx);
+            // On macOS too: without its window Rumbo has nothing to show,
+            // and nothing would open it again.
+            cx.set_quit_mode(QuitMode::LastWindowClosed);
             // A downloaded update installs as Rumbo closes.
             cx.on_app_quit(|cx| {
                 updater::install_on_quit(cx);

@@ -36,7 +36,9 @@ icon_assets!(
         SquareKanban,
         SquareTerminal,
         RotateCw,
-        CloudDownload
+        CloudDownload,
+        CodeXml,
+        List
     ]
 );
 
@@ -86,6 +88,7 @@ impl AssetSource for AppAssets {
 }
 
 /// Icons of the extra set, by use.
+pub const LIST: IconName = IconName::List;
 pub const LOCAL: IconName = IconName::Laptop;
 pub const REMOTE: IconName = IconName::Cloud;
 pub const TAG: IconName = IconName::Tag;
@@ -114,3 +117,4 @@ pub const TASKS: IconName = IconName::SquareKanban;
 pub const TERMINAL: IconName = IconName::SquareTerminal;
 pub const RELOAD: IconName = IconName::RotateCw;
 pub const FETCH: IconName = IconName::CloudDownload;
+pub const CODE: IconName = IconName::CodeXml;

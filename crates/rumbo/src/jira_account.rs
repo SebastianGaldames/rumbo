@@ -21,11 +21,13 @@ pub struct JiraAccountView {
     email: Entity<InputState>,
     token: Entity<InputState>,
     busy: bool,
+    /// The form shows although an account is connected, to add another.
+    adding: bool,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
-fn explain(error: &AccountError, cx: &App) -> String {
+pub fn explain(error: &AccountError, cx: &App) -> String {
     match error {
         AccountError::Unauthorized => t(cx, "jira-error-unauthorized"),
         AccountError::Network(_) => t(cx, "jira-error-network"),
@@ -67,6 +69,7 @@ impl JiraAccountView {
             email,
             token,
             busy: false,
+            adding: false,
             error: None,
             _subscriptions: subscriptions,
         }
@@ -106,12 +109,14 @@ impl JiraAccountView {
                 match result {
                     Ok(user) => {
                         update_settings(cx, |s| {
-                            s.jira = Some(JiraAccount {
+                            s.add_jira_account(JiraAccount {
                                 site,
                                 email,
                                 name: user.name,
                             })
                         });
+                        this.adding = false;
+                        this.site.update(cx, |s, cx| s.set_value("", window, cx));
                         this.token.update(cx, |s, cx| s.set_value("", window, cx));
                     }
                     Err(e) => this.error = Some(explain(&e, cx)),
@@ -126,7 +131,7 @@ impl JiraAccountView {
     fn disconnect(&mut self, account: &JiraAccount, cx: &mut Context<Self>) {
         match jira::disconnect(&account.site, &account.email) {
             Ok(()) => {
-                update_settings(cx, |s| s.jira = None);
+                update_settings(cx, |s| s.remove_jira_account(&account.site, &account.email));
                 self.error = None;
             }
             Err(e) => self.error = Some(explain(&e, cx)),
@@ -134,7 +139,12 @@ impl JiraAccountView {
         cx.notify();
     }
 
-    fn render_connected(&self, account: JiraAccount, cx: &mut Context<Self>) -> AnyElement {
+    fn render_connected(
+        &self,
+        i: usize,
+        account: JiraAccount,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let (muted_fg, border, fg) = (theme.muted_foreground, theme.border, theme.foreground);
         let dark = theme.is_dark();
@@ -172,14 +182,14 @@ impl JiraAccountView {
                     ),
             )
             .child(
-                Button::new("jira-open-site")
+                Button::new(("jira-open-site", i))
                     .xsmall()
                     .ghost()
                     .label(t(cx, "jira-open-site"))
                     .on_click(move |_, _, cx| cx.open_url(&site_url)),
             )
             .child(
-                Button::new("jira-disconnect")
+                Button::new(("jira-disconnect", i))
                     .xsmall()
                     .ghost()
                     .label(t(cx, "gh-disconnect"))
@@ -240,6 +250,19 @@ impl JiraAccountView {
                             .disabled(self.busy)
                             .on_click(cx.listener(|this, _, w, cx| this.connect(w, cx))),
                     )
+                    .when(self.adding && !self.busy, |d| {
+                        d.child(
+                            Button::new("jira-add-cancel")
+                                .small()
+                                .ghost()
+                                .label(t(cx, "cancel"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.adding = false;
+                                    this.error = None;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .when(self.busy, |d| {
                         d.child(Spinner::new().xsmall().color(base_blue(dark)))
                     }),
@@ -251,13 +274,33 @@ impl JiraAccountView {
 impl Render for JiraAccountView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let danger = cx.theme().danger;
-        let body = match settings(cx).jira.clone() {
-            Some(account) => self.render_connected(account, cx),
-            None => self.render_form(cx),
-        };
+        let accounts = settings(cx).jira_accounts.clone();
+        let form = accounts.is_empty() || self.adding;
+        let rows: Vec<AnyElement> = accounts
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| self.render_connected(i, a, cx))
+            .collect();
         v_flex()
             .gap_2()
-            .child(body)
+            .children(rows)
+            .child(if form {
+                self.render_form(cx)
+            } else {
+                h_flex()
+                    .child(
+                        Button::new("jira-add")
+                            .small()
+                            .outline()
+                            .icon(IconName::Plus)
+                            .label(t(cx, "jira-add"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adding = true;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            })
             .when_some(self.error.clone(), |d, e| {
                 d.child(div().text_sm().text_color(danger).child(e))
             })

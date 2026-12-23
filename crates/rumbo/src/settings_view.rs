@@ -12,15 +12,15 @@ use rumbo_config::ThemeChoice;
 use rumbo_core::tasks::{self, DEFAULT_BRANCH_FORMAT};
 use rumbo_i18n::Lang;
 
+use crate::branch_prefix;
 use crate::state::{i18n, settings, t, ta, update_settings};
 use crate::theme::base_blue;
 use crate::workspace::Workspace;
 
 /// The ready-made branch name formats, in the order shown; the default
 /// first. Anything else is "custom".
-const PRESETS: [(&str, &str); 3] = [
+const PRESETS: [(&str, &str); 2] = [
     (DEFAULT_BRANCH_FORMAT, "settings-branch-key-title"),
-    ("feature/{key}-{title}", "settings-branch-feature"),
     ("{key}", "settings-branch-key"),
 ];
 
@@ -39,7 +39,9 @@ pub struct TaskSettings {
     /// A format of the person's own, used when `custom` is chosen.
     format: Entity<InputState>,
     custom: bool,
-    _subscription: Subscription,
+    /// A prefix to add to the list.
+    prefix: Entity<InputState>,
+    _subscriptions: [Subscription; 2],
 }
 
 /// Saves a branch name format; Rumbo's default is kept as "none".
@@ -56,7 +58,7 @@ impl TaskSettings {
         let custom = !current.is_empty() && !PRESETS.iter().any(|(f, _)| *f == current);
         let format = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("feature/{key}/{title}")
+                .placeholder("{key}/{title}")
                 .default_value(if custom { current } else { String::new() })
         });
         // A custom format is saved as it is typed.
@@ -68,11 +70,122 @@ impl TaskSettings {
                 cx.notify();
             }
         });
+        let prefix = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t(cx, "settings-prefix-placeholder"))
+        });
+        let add = cx.subscribe_in(
+            &prefix,
+            window,
+            |this: &mut Self, _, e: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = e {
+                    this.add_prefix(window, cx);
+                }
+            },
+        );
         Self {
             format,
             custom,
-            _subscription: sub,
+            prefix,
+            _subscriptions: [sub, add],
         }
+    }
+
+    fn add_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prefix) = tasks::clean_prefix(&self.prefix.read(cx).value()) else {
+            return;
+        };
+        let mut list = branch_prefix::list(cx);
+        if !list.contains(&prefix) {
+            list.push(prefix);
+            branch_prefix::save(list, cx);
+        }
+        self.prefix.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// The prefixes, each with a way to take it out, and a field for more.
+    fn render_prefixes(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted_fg, border, card) = (theme.muted_foreground, theme.border, theme.sidebar);
+        let mono = theme.mono_font_family.clone();
+        let list = branch_prefix::list(cx);
+        let chips: Vec<AnyElement> = list
+            .iter()
+            .enumerate()
+            .map(|(i, prefix)| {
+                let gone = prefix.clone();
+                h_flex()
+                    .pl_2()
+                    .pr_0p5()
+                    .py_0p5()
+                    .gap_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(border)
+                    .text_xs()
+                    .font_family(mono.clone())
+                    .child(format!("{prefix}/"))
+                    .child(
+                        Button::new(("prefix-remove", i))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .tooltip(t(cx, "settings-prefix-remove"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                let mut list = branch_prefix::list(cx);
+                                list.retain(|p| *p != gone);
+                                branch_prefix::save(list, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .gap_2()
+            .pt_4()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t(cx, "settings-prefixes")),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted_fg)
+                    .child(t(cx, "settings-prefixes-about")),
+            )
+            .child(
+                v_flex()
+                    .p_4()
+                    .gap_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(border)
+                    .bg(card)
+                    .when(!chips.is_empty(), |d| {
+                        d.child(h_flex().flex_wrap().gap_2().children(chips))
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().child(Input::new(&self.prefix).small()))
+                            .child(
+                                Button::new("prefix-add")
+                                    .outline()
+                                    .small()
+                                    .label(t(cx, "settings-prefix-add"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_prefix(window, cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// The chosen format: a preset's index, or `PRESETS.len()` for custom.
@@ -298,6 +411,12 @@ impl Render for TaskSettings {
         {
             let chosen = self.chosen(cx);
             let sample = t(cx, "settings-branch-example-title");
+            // As a branch would be named now, prefix included.
+            let (prefix, known) = (branch_prefix::start(cx), branch_prefix::list(cx));
+            let example = |format: &str| {
+                let name = tasks::branch_name(format, "PROJ-123", &sample);
+                tasks::with_prefix(&name, &prefix, &known)
+            };
             let option = |i: usize, label: String, example: Option<String>| {
                 let on = i == chosen;
                 h_flex()
@@ -344,15 +463,10 @@ impl Render for TaskSettings {
             };
             let mut list = group();
             for (i, (format, label)) in PRESETS.iter().enumerate() {
-                list = list.child(option(
-                    i,
-                    t(cx, label),
-                    Some(tasks::branch_name(format, "PROJ-123", &sample)),
-                ));
+                list = list.child(option(i, t(cx, label), Some(example(format))));
             }
             let typed = self.format.read(cx).value().to_string();
-            let custom_example = (self.custom && !typed.trim().is_empty())
-                .then(|| tasks::branch_name(&typed, "PROJ-123", &sample));
+            let custom_example = (self.custom && !typed.trim().is_empty()).then(|| example(&typed));
             list = list.child(option(
                 PRESETS.len(),
                 t(cx, "settings-branch-custom"),
@@ -388,6 +502,7 @@ impl Render for TaskSettings {
                         .child(t(cx, "settings-tasks-about")),
                 )
                 .child(list)
+                .child(self.render_prefixes(cx))
         }
     }
 }

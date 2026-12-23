@@ -26,6 +26,7 @@ fn groups() -> Vec<(&'static str, Vec<Row>)> {
                 (vec!["ctrl-tab", "ctrl-shift-tab"], "sc-next-tab"),
                 (vec![m!("1")], "sc-goto-tab"),
                 (vec![m!("k")], "sc-palette"),
+                (vec![m!("shift-j")], "sc-board"),
                 (vec![m!("/")], "sc-shortcuts"),
                 (vec!["f5"], "sc-reload"),
             ],
@@ -33,7 +34,7 @@ fn groups() -> Vec<(&'static str, Vec<Row>)> {
         (
             "shortcuts-navigation",
             vec![
-                (vec![m!("alt-1"), m!("alt-4")], "sc-sections"),
+                (vec![m!("alt-1"), m!("alt-5")], "sc-sections"),
                 (vec!["up", "down"], "sc-move"),
                 (vec!["enter"], "sc-open-item"),
                 (vec!["escape"], "sc-close-panel"),
