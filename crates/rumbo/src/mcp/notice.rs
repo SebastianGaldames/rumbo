@@ -99,7 +99,16 @@ pub(super) fn words(line: &str, cx: &App) -> String {
         ("commit:", "ai-done-commit"),
         ("pushed:", "ai-done-push"),
         ("pull request:", "ai-done-pr"),
+        ("deleted branch:", "ai-done-deleted"),
+        ("now on:", "ai-done-now"),
     ];
+    if let Some((number, base)) = line.split_once(": merged into ") {
+        let args = [
+            ("number", number.to_string().into()),
+            ("base", base.to_string().into()),
+        ];
+        return ta(cx, "ai-done-merged", args);
+    }
     for (start, id) in known {
         if let Some(rest) = line.strip_prefix(start) {
             // Without the count of files, which is for the AI.

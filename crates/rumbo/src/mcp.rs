@@ -263,7 +263,7 @@ fn tools() -> Value {
         },
         {
             "name": "change_pull_requests",
-            "description": "Does one thing to one or several pull requests, in the order given. Merging a stack: list them from the bottom up in one call; each is pointed to the right base by itself. The person always approves it first.",
+            "description": "Does one thing to one or several pull requests, in the order given. Merging a stack: list them from the bottom up in one call; each is pointed to the right base by itself. The person may be asked to approve it first.",
             "inputSchema": { "type": "object", "properties": {
                 "repo": pr_repo,
                 "numbers": { "type": "array", "items": { "type": "integer" } },
@@ -354,9 +354,15 @@ fn submit(args: &Value, session: &Session) -> Result<String, String> {
     }
 }
 
-/// Always asked: no automatic choice covers what is done to a pull request.
+/// Asked, except the merges the person chose to leave alone.
 fn change_prs(args: &Value, session: &Session) -> Result<String, String> {
-    let plan = pulls::plan(&find_repo(args)?, args, &Settings::load())?;
+    let settings = Settings::load();
+    let plan = pulls::plan(&find_repo(args)?, args, &settings)?;
+    if plan.free(&settings) {
+        let result = plan.run(|| session.lock().cancelled);
+        show(notice::message(plan.root(), &result));
+        return result;
+    }
     if !session.ask(&plan.describe())? {
         return Err("The person did not approve it. Nothing was done. Ask what to change.".into());
     }

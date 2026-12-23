@@ -1,13 +1,13 @@
 //! The pull request tools: a short list or one in full, and changing them
 //! (merge several in order, close, comment, approve, edit, run the checks
-//! again). Everything that changes one is asked first: no automatic choice
-//! covers it.
+//! again). Everything that changes one is asked first, except merging where the
+//! person chose it (see [`Plan::free`]).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rumbo_config::Settings;
+use rumbo_config::{AiStep, Settings};
 use rumbo_core::forge::{
     self, Action, CheckResult, Checks, Filter, Forge, Local, MergeMethod, MergeState, PrDetail,
     PrState, PullRequest, Review, TalkKind,
@@ -15,7 +15,7 @@ use rumbo_core::forge::{
 use rumbo_core::{sync, write};
 use serde_json::{Value, json};
 
-use super::work::short;
+use super::work::{automatic, is_main, short};
 
 /// Characters of a description or a comment worth reading.
 const MAX_TEXT: usize = 1_500;
@@ -317,6 +317,24 @@ impl Plan {
             "repo": name.to_string_lossy(),
             "prs": self.list.iter().map(one).collect::<Vec<_>>(),
         })
+    }
+
+    /// Whether the person chose that this is done without asking: only
+    /// merges, never into the main branch, and never one whose checks failed
+    /// or that someone asked to change.
+    pub fn free(&self, settings: &Settings) -> bool {
+        let fine = |o: &One| {
+            let pr = &o.detail.pr;
+            matches!(o.change, Change::Merge(_))
+                && !matches!(pr.checks, Checks::Failing | Checks::Cancelled)
+                && pr.review != Review::ChangesRequested
+                && !is_main(&self.root, &o.base)
+        };
+        automatic(&self.root, settings).contains(&AiStep::Merge) && self.list.iter().all(fine)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// Does it, in order; the first that fails stops the rest.

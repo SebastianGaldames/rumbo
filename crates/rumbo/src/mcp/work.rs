@@ -47,7 +47,7 @@ fn login_of(root: &Path, settings: &Settings) -> Option<Login> {
 
 /// What the person lets their AI do in this folder without asking: nothing
 /// where Rumbo never was.
-fn automatic<'a>(root: &Path, settings: &'a Settings) -> &'a [AiStep] {
+pub(super) fn automatic<'a>(root: &Path, settings: &'a Settings) -> &'a [AiStep] {
     let known = find_known(root, settings);
     let (place, _) = jira_link::place_in(settings, known.as_deref().unwrap_or(root));
     if known.is_none() && place == root {
@@ -89,6 +89,15 @@ fn main_branch(root: &Path, remote: &str) -> Option<String> {
         let local = name.strip_prefix(&format!("{remote}/"));
         Some(local.map(str::to_string).unwrap_or(name))
     })
+}
+
+/// The branch what is written to it is always asked for.
+pub(super) fn is_main(root: &Path, name: &str) -> bool {
+    let remotes = write::run(root, &["remote"]).unwrap_or_default();
+    matches!(name, "" | "main" | "master" | "trunk")
+        || remotes
+            .lines()
+            .any(|r| main_branch(root, r).as_deref() == Some(name))
 }
 
 /// Characters of changes a status shows at most, shared among the files.
@@ -571,6 +580,7 @@ impl Plan {
             AiStep::Commit => self.commit.is_some(),
             AiStep::Push => self.push.is_some(),
             AiStep::Pr => self.pr.is_some(),
+            AiStep::Merge => false,
         };
         AiStep::ALL.into_iter().filter(has).collect()
     }
@@ -605,17 +615,11 @@ impl Plan {
             Some(BranchPlan::Named(name)) => name.clone(),
             None => self.from.clone().unwrap_or_default(),
         };
-        let is_main = |name: &str| {
-            let main = |remote: &str| main_branch(&self.root, remote);
-            let remotes = write::run(&self.root, &["remote"]).unwrap_or_default();
-            matches!(name, "" | "main" | "master" | "trunk")
-                || remotes.lines().any(|r| main(r).as_deref() == Some(name))
-        };
         // A branch may follow one with another name.
         let target = sync::upstream(&self.root)
             .filter(|_| self.branch.is_none())
             .and_then(|u| Some(u.name.split_once('/')?.1.to_string()));
-        is_main(&on) || target.is_some_and(|t| is_main(&t))
+        is_main(&self.root, &on) || target.is_some_and(|t| is_main(&self.root, &t))
     }
 
     /// The new branch's name for a card's key.
@@ -805,6 +809,8 @@ impl Plan {
                 let pushed = pushed.map_err(|e| format!("push: {}", short(e)))?;
                 done.push(format!("pushed: {}", pushed.target));
             }
+            // Not part of sending work: `pulls` does it.
+            AiStep::Merge => {}
             AiStep::Pr => {
                 let Some((forge, p)) = &self.pr else {
                     return Ok(());

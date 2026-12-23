@@ -56,11 +56,21 @@ pub enum AiStep {
     Branch,
     Commit,
     Push,
+    /// Opening one.
     Pr,
+    /// Merging them, and deleting the merged branches.
+    Merge,
 }
 
 impl AiStep {
-    pub const ALL: [Self; 5] = [Self::Card, Self::Branch, Self::Commit, Self::Push, Self::Pr];
+    pub const ALL: [Self; 6] = [
+        Self::Card,
+        Self::Branch,
+        Self::Commit,
+        Self::Push,
+        Self::Pr,
+        Self::Merge,
+    ];
 }
 
 /// What the AI may do without asking in one folder.
@@ -268,7 +278,11 @@ impl Settings {
         let online = std::mem::take(&mut s.ai_auto_online);
         for place in std::mem::take(&mut s.ai_auto) {
             let steps = match online.contains(&place) {
-                true => AiStep::ALL.to_vec(),
+                // Merging came later: nobody chose it then.
+                true => AiStep::ALL
+                    .into_iter()
+                    .filter(|s| *s != AiStep::Merge)
+                    .collect(),
                 false => vec![AiStep::Branch, AiStep::Commit],
             };
             s.ai_places.push(AiPlace { place, steps });
@@ -690,7 +704,7 @@ mod tests {
     fn older_automatic_choices_are_kept() {
         let s = Settings::from_toml("ai_auto = ['a', 'b']\nai_auto_online = ['b']").unwrap();
         assert_eq!(s.ai_steps(Path::new("a")), [AiStep::Branch, AiStep::Commit]);
-        assert_eq!(s.ai_steps(Path::new("b")), AiStep::ALL);
+        assert_eq!(s.ai_steps(Path::new("b")), &AiStep::ALL[..5]);
         assert!(s.ai_steps(Path::new("c")).is_empty());
         assert_eq!(Settings::from_toml(&s.to_toml()).unwrap(), s);
     }

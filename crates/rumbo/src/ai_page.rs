@@ -144,6 +144,7 @@ fn step_text(step: AiStep) -> (&'static str, &'static str) {
         AiStep::Commit => ("ai-step-commit", "ai-step-commit-what"),
         AiStep::Push => ("ai-step-push", "ai-step-push-what"),
         AiStep::Pr => ("ai-step-pr", "ai-step-pr-what"),
+        AiStep::Merge => ("ai-step-merge", "ai-step-merge-what"),
     }
 }
 
@@ -251,7 +252,7 @@ impl AiPage {
             rows.map(|s| self.row(*s, on.contains(s), cx)).collect()
         };
         let here_rows = rows(&[AiStep::Branch, AiStep::Commit]);
-        let online_rows = rows(&[AiStep::Card, AiStep::Push, AiStep::Pr]);
+        let online_rows = rows(&[AiStep::Card, AiStep::Push, AiStep::Pr, AiStep::Merge]);
         head.child(
             Select::new(&self.folder)
                 .small()
