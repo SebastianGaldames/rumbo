@@ -35,6 +35,7 @@ mod state;
 mod summary;
 mod task_delete;
 mod task_form;
+mod task_links;
 mod task_view;
 mod terminal;
 mod theme;

@@ -306,6 +306,8 @@ pub struct NewCard {
     pub project: String,
     pub kind: CardType,
     pub title: String,
+    /// Markdown; empty for none.
+    pub description: String,
     /// Assign it to the person.
     pub mine: bool,
     /// The statuses of the column it goes to; empty leaves it where Jira
@@ -574,6 +576,10 @@ fn new_card_body(new: &NewCard, assignee: Option<&str>) -> Value {
     });
     if let Some(id) = assignee {
         fields["assignee"] = serde_json::json!({ "accountId": id });
+    }
+    let description = new.description.trim();
+    if !description.is_empty() {
+        fields["description"] = adf::from_markdown(description);
     }
     serde_json::json!({ "fields": fields })
 }
@@ -847,6 +853,7 @@ mod tests {
                 name: "Task".into(),
             },
             title: "Fix \"it\"".into(),
+            description: " Why **now** ".into(),
             mine: true,
             statuses: Vec::new(),
         };
@@ -854,11 +861,17 @@ mod tests {
         assert_eq!(body["fields"]["summary"], "Fix \"it\"");
         assert_eq!(body["fields"]["project"]["key"], "KAN");
         assert_eq!(body["fields"]["assignee"]["accountId"], "5b10");
-        assert!(
-            new_card_body(&new, None)["fields"]
-                .get("assignee")
-                .is_none()
+        assert_eq!(
+            body["fields"]["description"],
+            adf::from_markdown("Why **now**")
         );
+        let plain = NewCard {
+            description: " \n".into(),
+            ..new
+        };
+        let body = new_card_body(&plain, None);
+        assert!(body["fields"].get("assignee").is_none());
+        assert!(body["fields"].get("description").is_none());
     }
 
     #[test]

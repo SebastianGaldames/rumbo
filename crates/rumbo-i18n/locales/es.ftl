@@ -954,6 +954,11 @@ action-board = Abrir el tablero de Jira
 sc-board = Tablero de Jira
 task-new = Nueva tarjeta
 task-new-with-branch = Nueva tarjeta y su rama
+task-new-add = Añadir
+task-new-remove = Quitar
+task-new-unsaved = Se perderá lo que escribiste en la tarjeta. Cancela otra vez para descartarlo.
+task-new-missed = { $key } se creó, pero faltó añadir:
+    { $list }
 task-title = Qué hay que hacer
 task-title-empty = Escribe un título para la tarjeta.
 task-create = Crear
