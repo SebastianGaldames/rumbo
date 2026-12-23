@@ -1421,7 +1421,10 @@ impl RepoView {
             ta(
                 cx,
                 "switch-changes-body",
-                [("count", self.changes.len().into())],
+                [
+                    ("count", self.changes.len().into()),
+                    ("name", name.clone().into()),
+                ],
             ),
             choices,
             cx,
