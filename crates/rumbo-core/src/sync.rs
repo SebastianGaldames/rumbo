@@ -386,6 +386,51 @@ pub fn publish(
     })
 }
 
+/// The commit a branch is at on `remote` now, or `None` if it is not there.
+pub fn remote_branch(
+    repo: &Path,
+    logins: &[String],
+    remote: &str,
+    branch: &str,
+) -> Result<Option<String>, Error> {
+    let full = format!("refs/heads/{branch}");
+    let args = ["ls-remote", remote, &full];
+    let out = checked(remote_run(
+        repo,
+        Some(remote),
+        logins,
+        false,
+        &args,
+        &|_| {},
+    )?)?;
+    let mut lines = out.stdout.lines().filter_map(|l| l.split_once('\t'));
+    Ok(lines
+        .find(|(_, name)| *name == full)
+        .map(|(id, _)| id.to_string()))
+}
+
+/// Deletes a branch from `remote`, only if it is still at commit `at`.
+pub fn delete_remote_branch(
+    repo: &Path,
+    logins: &[String],
+    remote: &str,
+    branch: &str,
+    at: &str,
+) -> Result<(), Error> {
+    let lease = format!("--force-with-lease=refs/heads/{branch}:{at}");
+    let gone = format!(":refs/heads/{branch}");
+    let args = ["push", "--progress", &lease, remote, &gone];
+    checked(remote_run(
+        repo,
+        Some(remote),
+        logins,
+        true,
+        &args,
+        &|_| {},
+    )?)
+    .map(drop)
+}
+
 /// Sends tags to `remote`: all of them, or only `tag`.
 pub fn push_tags(
     repo: &Path,

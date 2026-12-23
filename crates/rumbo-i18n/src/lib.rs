@@ -218,7 +218,7 @@ mod tests {
                     "target", "remote", "branch", "a", "b", "move", "pick", "author", "tool",
                     "url", "host", "forge", "command", "version", "login", "via", "message", "key",
                     "year", "month", "day", "title", "repo", "site", "editor", "column", "status",
-                    "list",
+                    "list", "head",
                 ] {
                     args.set(name, "x");
                 }

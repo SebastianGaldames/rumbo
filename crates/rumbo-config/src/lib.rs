@@ -178,6 +178,9 @@ pub struct Settings {
     /// The prefix used last, empty for none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_prefix: Option<String>,
+    /// Merging a pull request leaves its branch, as chosen last time.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pr_keep_branch: bool,
     /// Width of the graph's branch column, when dragged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph_labels: Option<u32>,

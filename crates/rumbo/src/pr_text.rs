@@ -31,6 +31,9 @@ pub fn forge_problem_text(e: &ForgeError, cx: &App) -> String {
         Problem::NotFound => t(cx, "forge-not-found"),
         Problem::AlreadyExists => t(cx, "forge-already-exists"),
         Problem::NotPushed => t(cx, "forge-not-pushed"),
+        Problem::OwnPr => t(cx, "forge-own-pr"),
+        Problem::NotMergeable => t(cx, "forge-not-mergeable"),
+        Problem::HeadChanged => t(cx, "forge-head-changed"),
         Problem::Unknown => ta(cx, "forge-unknown", [("tool", tool.into())]),
     }
 }
@@ -106,7 +109,12 @@ pub fn show_forge_error(window: &mut Window, title: String, e: &ForgeError, cx: 
         .then(|| e.url())
         .flatten();
     let open_label = t(cx, "pr-open-existing");
-    let raw = cx.new(|_| RawText::from_tool(e.raw.clone(), e.problem == Problem::Unknown));
+    let raw = cx.new(|_| {
+        RawText::from_tool(
+            e.raw.clone(),
+            matches!(e.problem, Problem::Unknown | Problem::NotMergeable),
+        )
+    });
     let ok = t(cx, "ok");
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let command = command.clone().map(|c| command_box(c, cx));

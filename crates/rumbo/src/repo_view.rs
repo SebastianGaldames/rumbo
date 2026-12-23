@@ -49,6 +49,8 @@ use crate::theme::{author_color, initials, pending, slot_color};
 mod branch_col;
 #[path = "graph_cols.rs"]
 mod graph_cols;
+#[path = "pr_merge.rs"]
+mod pr_merge;
 #[path = "pr_ops.rs"]
 mod pr_ops;
 #[path = "repo_ops.rs"]
@@ -311,7 +313,7 @@ impl RepoView {
         let conflicts_panel = cx.new(|_| ConflictsPanel::new(path.clone()));
         let compare_panel = cx.new(|cx| ComparePanel::new(path.clone(), cx));
         let history_panel = cx.new(|cx| HistoryPanel::new(path.clone(), cx));
-        let pr_panel = cx.new(|cx| PrPanel::new(path.clone(), cx));
+        let pr_panel = cx.new(|cx| PrPanel::new(path.clone(), window, cx));
         let subscriptions =
             vec![
                 cx.subscribe_in(&search, window, |this, input, event: &InputEvent, _, cx| {
@@ -374,6 +376,12 @@ impl RepoView {
                             this.reveal_commit(&id, cx)
                         }
                         PrEvent::Checkout(n) => this.checkout_pr(*n, window, cx),
+                        PrEvent::Act(action) => this.act_on_pr(action.clone(), window, cx),
+                        PrEvent::Read => this.pr_was_read(cx),
+                        PrEvent::Merge => this.merge_pr(window, cx),
+                        PrEvent::Edit => this.edit_pr(window, cx),
+                        PrEvent::DeleteBranch => this.delete_pr_branch(window, cx),
+                        PrEvent::Rerun(runs) => this.rerun_checks(runs.clone(), window, cx),
                     }
                 }),
                 cx.subscribe(

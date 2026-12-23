@@ -1,9 +1,11 @@
 //! Pull requests in the repository view: the section in the left column,
 //! opening one in the right panel, checking out its branch and creating a
 //! new one from the current branch. Nothing here touches the network until
-//! the person opens the section, refreshes it or creates a pull request.
+//! the person opens the section, refreshes it or creates a pull request;
+//! then, only while checks are running, the list is read again every minute.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
@@ -14,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use rumbo_core::forge::{
-    self, Filter, Forge, ForgeError, NewPr, PrState, PullRequest, Unavailable,
+    self, Checks, Filter, Forge, ForgeError, NewPr, PrState, PullRequest, Unavailable,
 };
 use rumbo_core::{Error, RefKind};
 
@@ -51,6 +53,9 @@ pub struct Prs {
     pub open_after: Option<u64>,
 }
 
+/// Between looks at checks that are running.
+const CHECKS_EVERY: Duration = Duration::from_secs(60);
+
 type WithForge = Box<dyn FnOnce(&mut RepoView, Forge, &mut Window, &mut Context<RepoView>)>;
 
 impl RepoView {
@@ -66,9 +71,18 @@ impl RepoView {
         if refresh {
             self.prs.forge = None;
         }
+        self.prs.status = PrStatus::Loading;
+        self.read_prs(cx);
+    }
+
+    /// Reads the list again, keeping the one on screen until it arrives.
+    pub(super) fn read_prs(&mut self, cx: &mut Context<Self>) {
         self.prs.generation += 1;
         let generation = self.prs.generation;
-        self.prs.status = PrStatus::Loading;
+        let quiet = matches!(self.prs.status, PrStatus::Ready(_));
+        if !quiet {
+            self.prs.status = PrStatus::Loading;
+        }
         let known = self.prs.forge.clone();
         let filter = self.prs.filter;
         let repo = self.path.clone();
@@ -89,6 +103,8 @@ impl RepoView {
                     return;
                 }
                 match result {
+                    // Offline for a moment: what was read stays.
+                    Err(_) | Ok((_, Err(_))) if quiet => this.watch_checks(cx),
                     Err(u) => {
                         this.prs.forge = None;
                         this.prs.status = PrStatus::Unavailable(u);
@@ -102,10 +118,19 @@ impl RepoView {
                                     .open_after
                                     .take()
                                     .and_then(|n| list.iter().find(|p| p.number == n).cloned());
+                                // The one shown changed: read it again too.
+                                let shown = this.pr_panel.read(cx).detail();
+                                let news = shown.is_some_and(|d| {
+                                    let now = list.iter().find(|p| p.number == d.pr.number);
+                                    now.is_some_and(|p| p.checks != d.pr.checks)
+                                });
                                 this.prs.status = PrStatus::Ready(Rc::new(list));
                                 if let Some(pr) = open {
                                     this.open_pr(pr, cx);
+                                } else if news && quiet {
+                                    this.pr_panel.update(cx, |p, cx| p.refresh(cx));
                                 }
+                                this.watch_checks(cx);
                             }
                             Err(e) => this.prs.status = PrStatus::Failed(e),
                         }
@@ -117,6 +142,52 @@ impl RepoView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// While the section shows checks running, reads the list again every
+    /// minute, only with Rumbo in front.
+    fn watch_checks(&mut self, cx: &mut Context<Self>) {
+        let generation = self.prs.generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CHECKS_EVERY).await;
+            loop {
+                let again = this.update(cx, |this, cx| {
+                    let running = match &this.prs.status {
+                        PrStatus::Ready(l) => l.iter().any(|p| p.checks == Checks::Pending),
+                        _ => false,
+                    };
+                    if this.prs.generation != generation || !running {
+                        return false;
+                    }
+                    let seen = this.open[Section::PullRequests as usize];
+                    if seen && cx.active_window().is_some() {
+                        this.read_prs(cx);
+                        return false;
+                    }
+                    true
+                });
+                if !again.unwrap_or(false) {
+                    break;
+                }
+                // Due, but nobody is looking: as soon as they are back.
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// The panel read one in full: the list says the same.
+    pub(super) fn pr_was_read(&mut self, cx: &mut Context<Self>) {
+        let Some(detail) = self.pr_panel.read(cx).detail() else {
+            return;
+        };
+        if let PrStatus::Ready(list) = &mut self.prs.status
+            && let Some(i) = list.iter().position(|p| p.number == detail.pr.number)
+            && list[i] != detail.pr
+        {
+            Rc::make_mut(list)[i] = detail.pr.clone();
+            cx.notify();
+        }
     }
 
     fn set_pr_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
@@ -725,7 +796,11 @@ impl RepoView {
             .cursor_pointer()
             .when(selected, |d| d.bg(active))
             .hover(move |s| s.bg(hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_pr(show.clone(), cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.pr_panel
+                    .update(cx, |p, cx| p.swap_comment(show.number, window, cx));
+                this.open_pr(show.clone(), cx)
+            }))
             .child(dot)
             .child(
                 v_flex()

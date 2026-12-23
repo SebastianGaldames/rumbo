@@ -271,6 +271,15 @@ fn checks_rollup() {
     assert_eq!(c(json!([])), Checks::None);
     assert_eq!(github::checks_of(None), Checks::None);
     assert_eq!(c(json!([{"state": "PENDING"}])), Checks::Pending);
+    let ended = |how: &str| json!({ "status": "COMPLETED", "conclusion": how });
+    assert_eq!(
+        c(json!([ended("CANCELLED"), ended("SUCCESS")])),
+        Checks::Cancelled
+    );
+    assert_eq!(
+        c(json!([ended("CANCELLED"), ended("FAILURE")])),
+        Checks::Failing
+    );
     assert_eq!(
         c(json!([{"status": "COMPLETED", "conclusion": "SKIPPED"}, {"state": "SUCCESS"}])),
         Checks::Passing
@@ -659,4 +668,202 @@ fn default_branch_is_read_locally() {
     let clone = TempRepo::clone_of("forge-default-clone", &remote);
     assert_eq!(default_branch(&clone.0, "origin").as_deref(), Some("main"));
     assert_eq!(default_branch(&clone.0, "nope"), None);
+}
+
+// Changing pull requests.
+
+#[test]
+fn command_lines_of_actions() {
+    let gh = forge(Kind::GitHub, "github.com", "o/r");
+    let gl = forge(Kind::GitLab, "gitlab.com", "g/r");
+    let line = |f: &Forge, a: Action| -> Vec<String> {
+        let all = super::act::args(f, 7, &a);
+        all.iter().map(|c| c.join(" ")).collect()
+    };
+    let merge = |method| Action::Merge {
+        method,
+        head: "abc".into(),
+    };
+    assert_eq!(
+        line(&gh, Action::Approve(String::new())),
+        ["pr review 7 -R o/r --approve"]
+    );
+    assert_eq!(
+        line(&gh, merge(MergeMethod::Squash)),
+        ["pr merge 7 -R o/r --squash --match-head-commit abc"]
+    );
+    assert_eq!(line(&gh, Action::Draft), ["pr ready 7 -R o/r --undo"]);
+    assert_eq!(
+        line(&gl, Action::Approve("ok".into())),
+        ["mr approve 7 -R g/r", "mr note 7 -R g/r --message ok"]
+    );
+    assert_eq!(
+        line(&gl, merge(MergeMethod::Merge)),
+        ["mr merge 7 -R g/r --yes --auto-merge=false --sha abc"]
+    );
+    assert_eq!(
+        line(&gl, Action::Retarget("main".into())),
+        ["mr update 7 -R g/r --target-branch main"]
+    );
+}
+
+#[test]
+fn why_an_action_failed() {
+    let is = |t: &str, p: Problem| assert_eq!(explain(t), p, "{t}");
+    is(
+        "failed to create review: GraphQL: Review Can not approve your own pull request",
+        Problem::OwnPr,
+    );
+    is(
+        "X Pull request o/r#7 is not mergeable: the base branch policy prohibits the merge.",
+        Problem::NotMergeable,
+    );
+    is(
+        "GraphQL: Head branch was modified. Review and try the merge again.",
+        Problem::HeadChanged,
+    );
+}
+
+#[test]
+fn conversation_and_checks() {
+    let view = serde_json::json!({
+        "comments": [{ "author": { "login": "ana" }, "body": "Hi", "createdAt": "2026-12-02T00:00:00Z" }],
+        "reviews": [
+            { "author": { "login": "leo" }, "body": "", "state": "APPROVED", "submittedAt": "2026-12-03T00:00:00Z" },
+            { "author": { "login": "leo" }, "body": "", "state": "COMMENTED", "submittedAt": "2026-12-01T00:00:00Z" },
+        ],
+    });
+    let lines = serde_json::json!([{ "user": { "login": "leo" }, "path": "a.rs", "line": null,
+        "original_line": 4, "body": "Why?", "created_at": "2026-12-01T00:00:00Z" }]);
+    let talk = super::github::parse_talk(&view, &lines);
+    let kinds: Vec<_> = talk.iter().map(|t| t.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            TalkKind::Line {
+                path: "a.rs".into(),
+                line: Some(4)
+            },
+            TalkKind::Comment,
+            TalkKind::Approved,
+        ]
+    );
+    let checks = super::github::parse_checks(&serde_json::json!([
+        { "name": "mac", "workflowName": "CI", "status": "COMPLETED", "conclusion": "CANCELLED",
+          "detailsUrl": "https://github.com/o/r/actions/runs/12/job/3" },
+        { "context": "deploy", "state": "PENDING", "targetUrl": "https://example.com" },
+        { "name": "lint", "status": "IN_PROGRESS", "conclusion": "" },
+    ]));
+    assert_eq!(
+        (checks[0].result, checks[0].run),
+        (CheckResult::Cancelled, Some(12))
+    );
+    assert_eq!(
+        (checks[1].name.as_str(), checks[1].result, checks[1].run),
+        ("deploy", CheckResult::Running, None)
+    );
+    assert_eq!(checks[2].result, CheckResult::Running);
+    let notes = super::gitlab::parse_notes(
+        r#"[{"author":{"username":"ana"},"body":"changed title","system":true,"created_at":"2026-12-01T00:00:00Z"},
+            {"author":{"username":"ana"},"body":"approved this merge request","system":true,"created_at":"2026-12-01T00:00:00Z"},
+            {"author":{"username":"leo"},"body":"Hi","system":false,"created_at":"2026-12-01T00:00:00Z"}]"#,
+    );
+    assert_eq!(notes.len(), 2);
+    assert_eq!(
+        (&notes[0].kind, notes[0].body.as_str()),
+        (&TalkKind::Approved, "")
+    );
+}
+
+/// A clone whose `origin` looks like GitHub but is a folder, with the
+/// branch of pull request 42 in both, and the fake.
+fn stacked(name: &str) -> (PathBuf, TempRepo, TempRepo, Forge, PrDetail) {
+    let fake = fake_dir(name, &["gh"]);
+    let remote = TempRepo::bare(&format!("forge-{name}-remote"));
+    let url = "https://github.com/example/demo.git";
+    let repo = repo_with_remote(&format!("forge-{name}"), url);
+    let real = remote.0.to_string_lossy().replace('\\', "/");
+    repo.git(&["config", &format!("url.{real}.insteadOf"), url]);
+    repo.git(&["push", "--quiet", "-u", "origin", "main"]);
+    repo.git(&["switch", "--quiet", "-c", "feature/dark-mode"]);
+    repo.write("a.txt", "dark\n");
+    repo.commit("dark");
+    repo.git(&["push", "--quiet", "-u", "origin", "feature/dark-mode"]);
+    // The recorded answers with this branch's commit, and 41 on top of 42.
+    let head = crate::write::run(&repo.0, &["rev-parse", "HEAD"]).unwrap();
+    let edit = |file: &str, f: &dyn Fn(&mut serde_json::Value)| {
+        let path = fake.join("gh").join(file);
+        let mut v = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        f(&mut v);
+        std::fs::write(path, v.to_string()).unwrap();
+    };
+    edit("pr-view-42.json", &|v| {
+        v["headRefOid"] = head.trim().into();
+        v["mergeable"] = "MERGEABLE".into();
+        v["mergeStateStatus"] = "CLEAN".into();
+    });
+    edit("pr-list.json", &|v| {
+        for pr in v.as_array_mut().unwrap() {
+            if pr["number"] == 41 {
+                pr["baseRefName"] = "feature/dark-mode".into();
+            }
+        }
+    });
+    let forge = detect_with(&repo.0, &Runner::Fake(fake.clone())).unwrap();
+    let detail = view(&forge, &repo.0, 42).unwrap();
+    (fake, remote, repo, forge, detail)
+}
+
+#[test]
+fn review_merge_and_delete_the_branch() {
+    let (fake, _remote, repo, forge, detail) = stacked("merge");
+    assert_eq!(detail.merge, MergeState::Ready);
+    let before = detail.talk.len();
+    act(&forge, &repo.0, 42, &Action::Comment("Nice".into())).unwrap();
+    act(&forge, &repo.0, 42, &Action::Approve(String::new())).unwrap();
+    let now = view(&forge, &repo.0, 42).unwrap();
+    assert_eq!(now.talk.len(), before + 2);
+
+    // Not merged: 41 still needs the branch.
+    let refused = delete_branch(&forge, &repo.0, &[], &detail, false);
+    assert_eq!(refused, Err(NotDeleted::Needed(vec![41])));
+
+    let merge = Action::Merge {
+        method: MergeMethod::Merge,
+        head: detail.head_oid.clone(),
+    };
+    act(&forge, &repo.0, 42, &merge).unwrap();
+    assert!(is_merged(&forge, &repo.0, 42).unwrap());
+    let cleaned = delete_branch(&forge, &repo.0, &[], &detail, true).unwrap();
+    assert_eq!((cleaned.local, cleaned.moved), (Local::Deleted, vec![41]));
+    assert_eq!(
+        crate::sync::current_branch(&repo.0).as_deref(),
+        Some("main")
+    );
+    let gone = crate::sync::remote_branch(&repo.0, &[], "origin", "feature/dark-mode");
+    assert_eq!(gone.unwrap(), None);
+    let left = dependents(&forge, &repo.0, "main").unwrap();
+    assert!(left.iter().any(|p| p.number == 41));
+    // Again: nothing left to delete, and that is fine.
+    let again = delete_branch(&forge, &repo.0, &[], &detail, true).unwrap();
+    assert_eq!(again.local, Local::None);
+    let _ = std::fs::remove_dir_all(fake);
+}
+
+#[test]
+fn a_branch_with_newer_commits_stays() {
+    let (fake, _remote, repo, forge, mut detail) = stacked("moved");
+    repo.write("a.txt", "more\n");
+    repo.commit("more");
+    // Only here: the remote one goes, this one stays.
+    let cleaned = delete_branch(&forge, &repo.0, &[], &detail, true).unwrap();
+    assert_eq!(cleaned.local, Local::Kept);
+    // On the remote too: neither goes.
+    repo.git(&["push", "--quiet", "origin", "feature/dark-mode"]);
+    let refused = delete_branch(&forge, &repo.0, &[], &detail, true);
+    assert_eq!(refused, Err(NotDeleted::Moved));
+    detail.cross = true;
+    let refused = delete_branch(&forge, &repo.0, &[], &detail, true);
+    assert_eq!(refused, Err(NotDeleted::NotOurs));
+    let _ = std::fs::remove_dir_all(fake);
 }
