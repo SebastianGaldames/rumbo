@@ -56,7 +56,7 @@ fn automatic<'a>(root: &Path, settings: &'a Settings) -> &'a [AiStep] {
     settings.ai_steps(&place)
 }
 
-fn short(e: impl std::fmt::Display) -> String {
+pub(super) fn short(e: impl std::fmt::Display) -> String {
     let text = e.to_string();
     match text.char_indices().nth(MAX_ERROR) {
         Some((i, _)) => format!("{}…", &text[..i]),
