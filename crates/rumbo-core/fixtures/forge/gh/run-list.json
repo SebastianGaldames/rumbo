@@ -1,0 +1,67 @@
+[
+  {
+    "databaseId": 905,
+    "workflowName": "Release",
+    "displayTitle": "Version 1.2.0",
+    "headBranch": "v1.2.0",
+    "headSha": "0000000000000000000000000000000000000389",
+    "event": "push",
+    "status": "in_progress",
+    "conclusion": "",
+    "startedAt": "2026-12-20T12:00:00Z",
+    "updatedAt": "2026-12-20T12:04:00Z",
+    "url": "https://github.com/example/demo/actions/runs/905"
+  },
+  {
+    "databaseId": 904,
+    "workflowName": "CI",
+    "displayTitle": "Dark mode for the graph",
+    "headBranch": "feature/dark-mode",
+    "headSha": "0000000000000000000000000000000000000388",
+    "event": "pull_request",
+    "status": "queued",
+    "conclusion": "",
+    "startedAt": "2026-12-20T11:58:00Z",
+    "updatedAt": "2026-12-20T11:58:00Z",
+    "url": "https://github.com/example/demo/actions/runs/904"
+  },
+  {
+    "databaseId": 903,
+    "workflowName": "CI",
+    "displayTitle": "Login form",
+    "headBranch": "feature/login",
+    "headSha": "0000000000000000000000000000000000000387",
+    "event": "push",
+    "status": "completed",
+    "conclusion": "failure",
+    "startedAt": "2026-12-20T11:00:00Z",
+    "updatedAt": "2026-12-20T11:01:40Z",
+    "url": "https://github.com/example/demo/actions/runs/903"
+  },
+  {
+    "databaseId": 902,
+    "workflowName": "CI",
+    "displayTitle": "Login form",
+    "headBranch": "feature/login",
+    "headSha": "0000000000000000000000000000000000000386",
+    "event": "push",
+    "status": "completed",
+    "conclusion": "cancelled",
+    "startedAt": "2026-12-20T10:00:00Z",
+    "updatedAt": "2026-12-20T10:02:00Z",
+    "url": "https://github.com/example/demo/actions/runs/902"
+  },
+  {
+    "databaseId": 901,
+    "workflowName": "CI",
+    "displayTitle": "First",
+    "headBranch": "main",
+    "headSha": "0000000000000000000000000000000000000385",
+    "event": "push",
+    "status": "completed",
+    "conclusion": "success",
+    "startedAt": "2026-12-20T10:00:00Z",
+    "updatedAt": "2026-12-20T10:05:12Z",
+    "url": "https://github.com/example/demo/actions/runs/901"
+  }
+]

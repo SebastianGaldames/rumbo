@@ -1,0 +1,11 @@
+test	Tests	2026-12-20T11:01:30.0000000Z ##[group]Run cargo test
+test	Tests	2026-12-20T11:01:31.0000000Z cargo test
+test	Tests	2026-12-20T11:01:32.0000000Z ##[endgroup]
+test	Tests	2026-12-20T11:01:33.0000000Z running 2 tests
+test	Tests	2026-12-20T11:01:34.0000000Z [32mtest[0m a_login_works ... ok
+test	Tests	2026-12-20T11:01:35.0000000Z test a_wrong_password_is_refused ... FAILED
+test	Tests	2026-12-20T11:01:36.0000000Z thread 'a_wrong_password_is_refused' panicked at src/login.rs:41:5:
+test	Tests	2026-12-20T11:01:37.0000000Z assertion failed: login("ana", "wrong").is_err()
+test	Tests	2026-12-20T11:01:38.0000000Z test result: FAILED. 1 passed; 1 failed
+test	Tests	2026-12-20T11:01:39.0000000Z ##[error]Process completed with exit code 101.
+test	Tests	2026-12-20T11:01:30.0000000Z Cleaning up

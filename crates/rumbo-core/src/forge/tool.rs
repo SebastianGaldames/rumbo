@@ -34,6 +34,10 @@
 //! and the lists, so it shows when read again; it fails with the text of
 //! `action-error.txt` when that file exists. `pr-comments-N.json` has the
 //! comments on lines and `repo-view.json` the ways to merge allowed.
+//!
+//! GitHub Actions: `run-list.json`, `run-view-ID.json` and, for a failed
+//! job, `run-log-JOB.txt`. Running one again leaves it queued and cancelling
+//! it, cancelled.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -159,6 +163,34 @@ fn log_action(base: &Path, args: &[String]) -> Result<(), String> {
     let before = std::fs::read_to_string(&log).unwrap_or_default();
     let line = serde_json::to_string(args).unwrap_or_default();
     std::fs::write(&log, format!("{before}{line}\n")).map_err(|e| e.to_string())
+}
+
+/// Leaves a run and its unfinished or failed jobs in another state.
+fn change_run(base: &Path, id: &str, (status, conclusion): (&str, &str)) -> Result<(), String> {
+    let set = |v: &mut serde_json::Value| {
+        v["status"] = status.into();
+        v["conclusion"] = conclusion.into();
+    };
+    for name in ["run-list.json".to_string(), format!("run-view-{id}.json")] {
+        let path = base.join(name);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut all: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        match all.as_array_mut() {
+            Some(list) => list
+                .iter_mut()
+                .filter(|r| r["databaseId"].as_u64() == id.parse().ok())
+                .for_each(set),
+            None => {
+                set(&mut all);
+                let jobs = all["jobs"].as_array_mut().into_iter().flatten();
+                jobs.filter(|j| j["conclusion"] != "success").for_each(set);
+            }
+        }
+        std::fs::write(path, all.to_string()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Writes what an action does into the recorded answers.
@@ -410,8 +442,21 @@ fn fake(
             ok(read(&format!("mr-notes-{n}.json")).unwrap_or_else(|| "[]".into()))
         }
         ["repo", "view", ..] => ok(read("repo-view.json").unwrap_or_else(|| "{}".into())),
-        ["run", "rerun", ..] => {
+        ["run", "list", ..] => ok(read("run-list.json").unwrap_or_else(|| "[]".into())),
+        ["run", "view", "--job", job, ..] => {
+            ok(read(&format!("run-log-{job}.txt")).unwrap_or_default())
+        }
+        ["run", "view", id, ..] => match read(&format!("run-view-{id}.json")) {
+            Some(json) => ok(json),
+            None => fail("HTTP 404: Not Found"),
+        },
+        ["run", verb @ ("rerun" | "cancel"), id, ..] => {
             log_action(&base, args)?;
+            let new = match *verb {
+                "cancel" => ("completed", "cancelled"),
+                _ => ("queued", ""),
+            };
+            change_run(&base, id, new)?;
             ok(String::new())
         }
         ["api", path, ..] => {

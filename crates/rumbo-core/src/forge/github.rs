@@ -210,7 +210,7 @@ pub(crate) fn str_of(v: &Value, key: &str) -> String {
         .to_string()
 }
 
-fn time_of(v: &Value, key: &str) -> u64 {
+pub(crate) fn time_of(v: &Value, key: &str) -> u64 {
     parse_time(&str_of(v, key)).unwrap_or(0)
 }
 

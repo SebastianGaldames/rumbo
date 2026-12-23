@@ -41,6 +41,7 @@ use crate::graph_paint::{self, CommitPaint, ROW_HEIGHT, graph_width};
 use crate::ops::{Choice, FormSpec, NameForm, choose, confirm, notify_ok, show_error, spawn_op};
 use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent};
 use crate::pr_panel::{PrEvent, PrPanel};
+use crate::run_panel::{RunEvent, RunPanel};
 use crate::smooth::SmoothScroll as _;
 use crate::state::{i18n, log_timing, settings, t, ta, update_settings};
 use crate::theme::{author_color, initials, pending, slot_color};
@@ -57,6 +58,8 @@ mod pr_ops;
 mod repo_ops;
 #[path = "rewrite_ops.rs"]
 mod rewrite_ops;
+#[path = "run_ops.rs"]
+mod run_ops;
 #[path = "task_ops.rs"]
 mod task_ops;
 #[path = "toolbar.rs"]
@@ -190,6 +193,7 @@ enum Right {
     Compare,
     History,
     PullRequest,
+    Run,
 }
 
 /// Left column sections, in order.
@@ -202,6 +206,8 @@ pub enum Section {
     Tags = 4,
     /// Shown (after the pull requests) only with a Jira account connected.
     Tasks = 5,
+    /// GitHub Actions, under the tags.
+    Actions = 6,
 }
 
 /// Whether the stash and the tags are unfolded, in every repository: they
@@ -233,7 +239,7 @@ pub struct RepoView {
     branch_filter: Entity<InputState>,
     filter: String,
     /// Unfolded sections; the stash and the tags are in [`Unfolded`].
-    open: [bool; 6],
+    open: [bool; 7],
     detail: Entity<DetailPanel>,
     changes_panel: Entity<ChangesPanel>,
     conflicts_panel: Entity<ConflictsPanel>,
@@ -242,6 +248,8 @@ pub struct RepoView {
     pr_panel: Entity<PrPanel>,
     /// The pull request section: list, filter and forge.
     prs: pr_ops::Prs,
+    run_panel: Entity<RunPanel>,
+    runs: run_ops::Runs,
     /// The task section: the person's Jira cards.
     tasks: task_ops::Tasks,
     /// Who else wants to know when the card being deleted is gone.
@@ -314,6 +322,7 @@ impl RepoView {
         let compare_panel = cx.new(|cx| ComparePanel::new(path.clone(), cx));
         let history_panel = cx.new(|cx| HistoryPanel::new(path.clone(), cx));
         let pr_panel = cx.new(|cx| PrPanel::new(path.clone(), window, cx));
+        let run_panel = cx.new(|_| RunPanel::new(path.clone()));
         let subscriptions =
             vec![
                 cx.subscribe_in(&search, window, |this, input, event: &InputEvent, _, cx| {
@@ -368,6 +377,11 @@ impl RepoView {
                         }
                     },
                 ),
+                cx.subscribe_in(
+                    &run_panel,
+                    window,
+                    |this, _, event: &RunEvent, window, cx| this.on_run_event(event, window, cx),
+                ),
                 cx.subscribe_in(&pr_panel, window, |this, _, event: &PrEvent, window, cx| {
                     match event {
                         PrEvent::Close => this.close_panel(cx),
@@ -410,7 +424,7 @@ impl RepoView {
             query: String::new(),
             branch_filter,
             filter: String::new(),
-            open: [true, true, false, false, false, false],
+            open: [true, true, false, false, false, false, false],
             detail,
             changes_panel,
             conflicts_panel,
@@ -418,6 +432,8 @@ impl RepoView {
             history_panel,
             pr_panel,
             prs: pr_ops::Prs::default(),
+            run_panel,
+            runs: run_ops::Runs::default(),
             tasks: task_ops::Tasks::default(),
             after_task_delete: None,
             right: Right::Detail,
@@ -704,6 +720,7 @@ impl RepoView {
             && on_remote(&l.snap) != on_remote(&snap)
         {
             self.remote_moved(cx);
+            self.runs_moved(cx);
         }
         self.changes = Rc::new(snap.changes.clone());
         self.work = Rc::new(snap.work.clone());
@@ -1159,6 +1176,7 @@ impl RepoView {
             Section::Branches => self.branch_filter.update(cx, |s, cx| s.focus(window, cx)),
             Section::PullRequests => self.show_prs(cx),
             Section::Tasks => self.ensure_tasks(cx),
+            Section::Actions => self.ensure_runs(cx),
             _ => {}
         }
         cx.notify();
@@ -2115,6 +2133,9 @@ impl RepoView {
                 if section == Section::PullRequests && this.open[section as usize] {
                     this.ensure_prs(cx);
                 }
+                if section == Section::Actions && this.open[section as usize] {
+                    this.ensure_runs(cx);
+                }
                 if section == Section::Tasks && this.open[section as usize] {
                     this.ensure_tasks(cx);
                 }
@@ -2163,6 +2184,9 @@ impl RepoView {
             })
             .when(section == Section::PullRequests, |d| {
                 d.children(self.pr_header_buttons(cx))
+            })
+            .when(section == Section::Actions && self.loaded.is_some(), |d| {
+                d.child(self.run_header_button(cx))
             })
             .when(section == Section::Tasks, |d| {
                 d.children(self.task_header_buttons(cx))
@@ -2640,6 +2664,19 @@ impl RepoView {
             }
         }
 
+        // GitHub Actions (only asked for once the section is opened). The
+        // count is of what is not over, known while it is open.
+        let actions = self.open[Section::Actions as usize];
+        col = col.child(self.section_header(
+            Section::Actions,
+            t(cx, "section-runs"),
+            actions.then(|| self.runs.active()),
+            cx,
+        ));
+        if actions {
+            col = col.children(self.render_runs(cx));
+        }
+
         div()
             .relative()
             .size_full()
@@ -3098,6 +3135,7 @@ impl RepoView {
             Right::Compare => self.compare_panel.clone().into_any_element(),
             Right::History => self.history_panel.clone().into_any_element(),
             Right::PullRequest => self.pr_panel.clone().into_any_element(),
+            Right::Run => self.run_panel.clone().into_any_element(),
         }
     }
 }
@@ -3154,6 +3192,9 @@ impl Render for RepoView {
             )
             .on_action(
                 cx.listener(|this, _: &ShowTasks, w, cx| this.show_section(Section::Tasks, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowRuns, w, cx| this.show_section(Section::Actions, w, cx)),
             )
             .on_action(cx.listener(Self::on_stage_all))
             .on_action(cx.listener(Self::on_commit))

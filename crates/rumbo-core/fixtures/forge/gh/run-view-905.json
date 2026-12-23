@@ -1,0 +1,87 @@
+{
+  "databaseId": 905,
+  "workflowName": "Release",
+  "displayTitle": "Version 1.2.0",
+  "headBranch": "v1.2.0",
+  "headSha": "0000000000000000000000000000000000000389",
+  "event": "push",
+  "status": "in_progress",
+  "conclusion": "",
+  "startedAt": "2026-12-20T12:00:00Z",
+  "updatedAt": "2026-12-20T12:04:00Z",
+  "url": "https://github.com/example/demo/actions/runs/905",
+  "jobs": [
+    {
+      "databaseId": 9051,
+      "name": "Windows",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-12-20T12:00:10Z",
+      "completedAt": "2026-12-20T12:03:20Z",
+      "url": "https://github.com/example/demo/actions/runs/905/job/9051",
+      "steps": [
+        {
+          "number": 1,
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "startedAt": "2026-12-20T12:00:10Z",
+          "completedAt": "2026-12-20T12:00:12Z"
+        },
+        {
+          "number": 2,
+          "name": "Build",
+          "status": "completed",
+          "conclusion": "success",
+          "startedAt": "2026-12-20T12:00:12Z",
+          "completedAt": "2026-12-20T12:03:20Z"
+        }
+      ]
+    },
+    {
+      "databaseId": 9052,
+      "name": "Linux",
+      "status": "in_progress",
+      "conclusion": "",
+      "startedAt": "2026-12-20T12:00:20Z",
+      "completedAt": "0001-01-01T00:00:00Z",
+      "url": "https://github.com/example/demo/actions/runs/905/job/9052",
+      "steps": [
+        {
+          "number": 1,
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "startedAt": "2026-12-20T12:00:20Z",
+          "completedAt": "2026-12-20T12:00:22Z"
+        },
+        {
+          "number": 2,
+          "name": "Build",
+          "status": "in_progress",
+          "conclusion": "",
+          "startedAt": "2026-12-20T12:00:22Z",
+          "completedAt": "0001-01-01T00:00:00Z"
+        },
+        {
+          "number": 3,
+          "name": "Installers",
+          "status": "pending",
+          "conclusion": "",
+          "startedAt": "0001-01-01T00:00:00Z",
+          "completedAt": "0001-01-01T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "databaseId": 9053,
+      "name": "macOS",
+      "status": "queued",
+      "conclusion": "",
+      "startedAt": "2026-12-20T12:00:00Z",
+      "completedAt": "0001-01-01T00:00:00Z",
+      "url": "https://github.com/example/demo/actions/runs/905/job/9053",
+      "steps": []
+    }
+  ]
+}

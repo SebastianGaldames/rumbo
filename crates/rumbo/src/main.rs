@@ -28,6 +28,7 @@ mod pr_panel;
 mod pr_text;
 mod repo_new;
 mod repo_view;
+mod run_panel;
 mod settings_view;
 mod shortcuts;
 mod skeletons;

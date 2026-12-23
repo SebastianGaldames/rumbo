@@ -19,6 +19,7 @@ mod act;
 mod diff;
 mod github;
 mod gitlab;
+mod runs;
 mod time;
 pub mod tool;
 mod url;
@@ -33,6 +34,7 @@ pub use act::{
     can_request_changes, delete_branch, dependents, is_merged, merge_options, rerun_failed,
 };
 pub use diff::{PrFile, split_diff};
+pub use runs::{Job, Run, RunState, Step, cancel_run, failed_log, rerun, run_detail, runs};
 pub use time::parse_time;
 pub use tool::Runner;
 pub use url::{RemoteUrl, parse_remote_url};

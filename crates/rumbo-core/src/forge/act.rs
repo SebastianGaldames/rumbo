@@ -116,7 +116,7 @@ pub(crate) fn args(forge: &Forge, number: u64, action: &Action) -> Vec<Vec<Strin
     }
 }
 
-fn run(forge: &Forge, repo: &Path, args: &[String]) -> Result<String, ForgeError> {
+pub(super) fn run(forge: &Forge, repo: &Path, args: &[String]) -> Result<String, ForgeError> {
     let out = forge
         .runner
         .run(forge.kind, repo, args)

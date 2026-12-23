@@ -1,0 +1,34 @@
+{
+  "databaseId": 901,
+  "workflowName": "CI",
+  "displayTitle": "First",
+  "headBranch": "main",
+  "headSha": "0000000000000000000000000000000000000385",
+  "event": "push",
+  "status": "completed",
+  "conclusion": "success",
+  "startedAt": "2026-12-20T10:00:00Z",
+  "updatedAt": "2026-12-20T10:05:12Z",
+  "url": "https://github.com/example/demo/actions/runs/901",
+  "jobs": [
+    {
+      "databaseId": 9011,
+      "name": "test",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-12-20T10:00:05Z",
+      "completedAt": "2026-12-20T10:05:12Z",
+      "url": "https://github.com/example/demo/actions/runs/901/job/9011",
+      "steps": [
+        {
+          "number": 1,
+          "name": "Tests",
+          "status": "completed",
+          "conclusion": "success",
+          "startedAt": "2026-12-20T10:00:07Z",
+          "completedAt": "2026-12-20T10:05:10Z"
+        }
+      ]
+    }
+  ]
+}

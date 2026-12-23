@@ -1,0 +1,77 @@
+{
+  "databaseId": 903,
+  "workflowName": "CI",
+  "displayTitle": "Login form",
+  "headBranch": "feature/login",
+  "headSha": "0000000000000000000000000000000000000387",
+  "event": "push",
+  "status": "completed",
+  "conclusion": "failure",
+  "startedAt": "2026-12-20T11:00:00Z",
+  "updatedAt": "2026-12-20T11:01:40Z",
+  "url": "https://github.com/example/demo/actions/runs/903",
+  "jobs": [
+    {
+      "databaseId": 9031,
+      "name": "test",
+      "status": "completed",
+      "conclusion": "failure",
+      "startedAt": "2026-12-20T11:00:05Z",
+      "completedAt": "2026-12-20T11:01:40Z",
+      "url": "https://github.com/example/demo/actions/runs/903/job/9031",
+      "steps": [
+        {
+          "number": 1,
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "startedAt": "2026-12-20T11:00:05Z",
+          "completedAt": "2026-12-20T11:00:07Z"
+        },
+        {
+          "number": 2,
+          "name": "Tests",
+          "status": "completed",
+          "conclusion": "failure",
+          "startedAt": "2026-12-20T11:00:07Z",
+          "completedAt": "2026-12-20T11:01:39Z"
+        },
+        {
+          "number": 3,
+          "name": "Upload",
+          "status": "completed",
+          "conclusion": "skipped",
+          "startedAt": "2026-12-20T11:01:39Z",
+          "completedAt": "2026-12-20T11:01:39Z"
+        }
+      ]
+    },
+    {
+      "databaseId": 9032,
+      "name": "lint",
+      "status": "completed",
+      "conclusion": "success",
+      "startedAt": "2026-12-20T11:00:05Z",
+      "completedAt": "2026-12-20T11:00:25Z",
+      "url": "https://github.com/example/demo/actions/runs/903/job/9032",
+      "steps": [
+        {
+          "number": 1,
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "startedAt": "2026-12-20T11:00:05Z",
+          "completedAt": "2026-12-20T11:00:07Z"
+        },
+        {
+          "number": 2,
+          "name": "Lint",
+          "status": "completed",
+          "conclusion": "success",
+          "startedAt": "2026-12-20T11:00:07Z",
+          "completedAt": "2026-12-20T11:00:25Z"
+        }
+      ]
+    }
+  ]
+}

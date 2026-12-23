@@ -34,7 +34,7 @@ fn groups() -> Vec<(&'static str, Vec<Row>)> {
         (
             "shortcuts-navigation",
             vec![
-                (vec![m!("alt-1"), m!("alt-5")], "sc-sections"),
+                (vec![m!("alt-1"), m!("alt-6")], "sc-sections"),
                 (vec!["up", "down"], "sc-move"),
                 (vec!["enter"], "sc-open-item"),
                 (vec!["escape"], "sc-close-panel"),

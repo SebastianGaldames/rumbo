@@ -21,7 +21,7 @@ use rumbo_core::forge::{
     Action, Checks, Forge, ForgeError, MergeState, PrDetail, PrState, PullRequest, Review,
 };
 
-use crate::diff_tools::{file_button, open_large, panel_tools};
+use crate::diff_tools::{file_button, files_summary, open_large, panel_tools};
 use crate::diff_view::DiffView;
 use crate::smooth::SmoothScroll as _;
 use crate::state::{i18n, t, ta};
@@ -693,9 +693,28 @@ impl PrPanel {
                 .child(crate::pr_text::forge_problem_text(e, cx))
         });
         let empty = detail.files.is_empty() && error.is_none();
+        let kinds = detail.files.iter().map(|f| f.change.kind);
+        let top = h_flex()
+            .flex_none()
+            .h(px(34.0))
+            .pl_4()
+            .pr_3()
+            .justify_between()
+            .child(files_summary(kinds, cx))
+            .when(!self.big && self.file.is_some(), |d| {
+                d.child(panel_tools(
+                    self.diff.read(cx).whole(),
+                    &self.focus,
+                    cx,
+                    cx.listener(|this, whole: &bool, _, cx| {
+                        this.diff.update(cx, |d, cx| d.set_whole(*whole, cx))
+                    }),
+                ))
+            });
         v_flex()
             .flex_1()
             .min_h_0()
+            .when(!detail.files.is_empty(), |d| d.child(top))
             .child(
                 div()
                     .relative()
@@ -818,24 +837,7 @@ impl Render for PrPanel {
                     TabKind::Commits => self.render_commits(&detail, cx),
                     TabKind::Files => self.render_files(&detail, cx),
                 };
-                let tools = h_flex()
-                    .flex_none()
-                    .pr_3()
-                    .child(div().flex_1().min_w_0().child(bar))
-                    .when(
-                        !self.big && self.tab == TabKind::Files && self.file.is_some(),
-                        |d| {
-                            d.child(panel_tools(
-                                self.diff.read(cx).whole(),
-                                &self.focus,
-                                cx,
-                                cx.listener(|this, whole: &bool, _, cx| {
-                                    this.diff.update(cx, |d, cx| d.set_whole(*whole, cx))
-                                }),
-                            ))
-                        },
-                    );
-                panel = panel.child(tools).child(body);
+                panel = panel.child(div().flex_none().child(bar)).child(body);
             }
         }
         panel
