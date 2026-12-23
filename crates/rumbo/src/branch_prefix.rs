@@ -8,14 +8,18 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex};
 use gpui_kit::*;
 
+use rumbo_config::Settings;
 use rumbo_core::tasks::DEFAULT_PREFIXES;
 
 use crate::state::{settings, t, update_settings};
 
 /// The prefixes to choose from.
 pub fn list(cx: &App) -> Vec<String> {
-    settings(cx)
-        .branch_prefixes
+    list_in(settings(cx))
+}
+
+pub fn list_in(s: &Settings) -> Vec<String> {
+    s.branch_prefixes
         .clone()
         .unwrap_or_else(|| DEFAULT_PREFIXES.map(str::to_string).to_vec())
 }
@@ -30,7 +34,11 @@ pub fn save(list: Vec<String>, cx: &mut App) {
 /// The prefix to start with, empty for none: the last one used, or the
 /// first of the list. A format with folders of its own starts without one.
 pub fn start(cx: &App) -> String {
-    let (list, s) = (list(cx), settings(cx));
+    start_in(settings(cx))
+}
+
+pub fn start_in(s: &Settings) -> String {
+    let list = list_in(s);
     match &s.branch_prefix {
         Some(last) if last.is_empty() || list.contains(last) => last.clone(),
         _ if s.branch_format.as_deref().is_some_and(|f| f.contains('/')) => String::new(),

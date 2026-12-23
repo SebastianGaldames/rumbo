@@ -6950,6 +6950,7 @@ dependencies = [
  "rumbo-diff",
  "rumbo-graph",
  "rumbo-i18n",
+ "serde_json",
  "winresource",
 ]
 

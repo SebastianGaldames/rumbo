@@ -22,6 +22,8 @@ pub enum Section {
     /// The Jira of each folder and how branches are named (only with an
     /// account connected).
     Jira,
+    /// Connecting the AI the person already uses.
+    Ai,
     About,
 }
 
@@ -185,6 +187,10 @@ impl Render for AppPage {
                     })
                     .into_any_element(),
             ),
+            Section::Ai => (
+                t(cx, "ai-section"),
+                crate::ai_page::body(cx).into_any_element(),
+            ),
             Section::About => (
                 t(cx, "about-title"),
                 crate::about::body(cx).into_any_element(),
@@ -266,6 +272,7 @@ impl Render for AppPage {
                     cx,
                 ))
             })
+            .child(self.section_button("nav-ai", IconName::Bot, "ai-section", Section::Ai, cx))
             .child(self.section_button(
                 "nav-about",
                 IconName::Info,
