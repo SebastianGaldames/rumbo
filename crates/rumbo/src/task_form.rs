@@ -14,7 +14,6 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::Confirm;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex,
     v_flex,
@@ -28,6 +27,7 @@ use rumbo_core::tasks;
 
 use crate::branch_prefix;
 use crate::ops::notify_info;
+use crate::smooth::SmoothScroll as _;
 use crate::state::{settings, t, ta};
 use crate::task_links::{LinkPicker, Picked};
 use crate::task_view::{dot, problem, section, size_text};
@@ -719,7 +719,7 @@ impl Render for TaskForm {
                     .py_1()
                     .child(self.render_more(cx)),
             )
-            .vertical_scrollbar(&self.scroll);
+            .smooth_scrollbar(&self.scroll);
         v_flex()
             .gap_3()
             .pt_1()

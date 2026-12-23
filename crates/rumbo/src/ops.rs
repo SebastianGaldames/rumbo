@@ -9,7 +9,6 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,6 +17,7 @@ use rumbo_core::Error;
 use rumbo_core::problem::{self, Problem};
 use rumbo_core::tasks::{split_prefix, with_prefix};
 
+use crate::smooth::SmoothScroll as _;
 use crate::state::t;
 
 /// Runs `work` on a background thread, then `done` on the view with its
@@ -183,7 +183,7 @@ impl Render for RawText {
                                         .collect::<Vec<_>>(),
                                 ),
                         )
-                        .vertical_scrollbar(&self.scroll),
+                        .smooth_scrollbar(&self.scroll),
                 )
             })
     }

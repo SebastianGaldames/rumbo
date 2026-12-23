@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -42,6 +41,7 @@ use crate::graph_paint::{self, CommitPaint, ROW_HEIGHT, graph_width};
 use crate::ops::{Choice, FormSpec, NameForm, choose, confirm, notify_ok, show_error, spawn_op};
 use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent};
 use crate::pr_panel::{PrEvent, PrPanel};
+use crate::smooth::SmoothScroll as _;
 use crate::state::{i18n, log_timing, settings, t, ta, update_settings};
 use crate::theme::{author_color, initials, pending, slot_color};
 
@@ -2637,7 +2637,7 @@ impl RepoView {
                     .px_1()
                     .child(col),
             )
-            .vertical_scrollbar(&self.left_scroll)
+            .smooth_scrollbar(&self.left_scroll)
     }
 
     fn render_rows(
@@ -3038,7 +3038,7 @@ impl RepoView {
                 .min_h_0()
                 .child(list)
                 .when(count > 0, |d| d.child(self.labels_edge(cx)))
-                .vertical_scrollbar(&self.scroll)
+                .smooth_scrollbar(&self.scroll)
                 .on_drag_move(cx.listener(Self::drag_labels_edge)),
         )
     }

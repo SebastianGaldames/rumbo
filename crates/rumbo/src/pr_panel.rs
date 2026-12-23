@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
@@ -17,7 +16,9 @@ use gpui_kit::*;
 
 use rumbo_core::forge::{Checks, Forge, ForgeError, PrDetail, PrState, PullRequest, Review};
 
+use crate::diff_tools::{file_button, open_large, panel_tools};
 use crate::diff_view::DiffView;
+use crate::smooth::SmoothScroll as _;
 use crate::state::{i18n, t, ta};
 use crate::theme::{change_color, change_letter};
 
@@ -51,6 +52,10 @@ pub struct PrPanel {
     tab: TabKind,
     file: Option<usize>,
     diff: Entity<DiffView>,
+    /// The diff takes the whole repository view.
+    big: bool,
+    /// Enlarging starts from here, since the diff is not on screen.
+    focus: FocusHandle,
     scroll: ScrollHandle,
     generation: u64,
     /// The repository is busy (a checkout is running).
@@ -114,8 +119,10 @@ pub fn chip(color: Hsla, icon: Option<IconName>, text: String) -> Div {
 }
 
 impl PrPanel {
-    /// The enlarge button of the diff shows "shrink" while large.
+    /// The diff shows only while large.
     pub fn set_big(&mut self, big: bool, cx: &mut Context<Self>) {
+        self.big = big;
+        cx.notify();
         self.diff.update(cx, |d, cx| d.set_big(big, cx));
     }
 
@@ -128,6 +135,8 @@ impl PrPanel {
             tab: TabKind::Description,
             file: None,
             diff: cx.new(DiffView::new),
+            big: false,
+            focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             generation: 0,
             busy: false,
@@ -386,7 +395,7 @@ impl PrPanel {
                     .track_scroll(&self.scroll)
                     .child(child),
             )
-            .vertical_scrollbar(&self.scroll)
+            .smooth_scrollbar(&self.scroll)
             .into_any_element()
     }
 
@@ -526,6 +535,16 @@ impl PrPanel {
                                 .child(format!("−{}", f.removed)),
                         )
                     })
+                    .when(!self.big, |d| {
+                        let entity = cx.entity();
+                        d.child(file_button(i, cx, move |window, cx| {
+                            let focus = entity.update(cx, |this, cx| {
+                                this.select_file(i, cx);
+                                this.focus.clone()
+                            });
+                            open_large(&focus, window, cx);
+                        }))
+                    })
             })
             .collect();
         let error = detail.diff_error.as_ref().map(|e| {
@@ -543,12 +562,13 @@ impl PrPanel {
             .child(
                 div()
                     .relative()
-                    .flex_none()
-                    .max_h(relative(0.4))
+                    .when(self.big, |d| d.flex_none().max_h(relative(0.4)))
+                    .when(!self.big, |d| d.flex_1().min_h_0())
                     .child(
                         v_flex()
                             .id("pr-files")
-                            .max_h(px(260.0))
+                            .when(self.big, |d| d.max_h(px(260.0)))
+                            .when(!self.big, |d| d.size_full())
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .py_1()
@@ -564,16 +584,18 @@ impl PrPanel {
                             })
                             .children(rows),
                     )
-                    .vertical_scrollbar(&self.scroll),
+                    .smooth_scrollbar(&self.scroll),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(self.diff.clone()),
-            )
+            .when(self.big, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .border_t_1()
+                        .border_color(border)
+                        .child(self.diff.clone()),
+                )
+            })
             .into_any_element()
     }
 }
@@ -586,6 +608,7 @@ impl Render for PrPanel {
         let mut panel = v_flex()
             .size_full()
             .bg(bg)
+            .track_focus(&self.focus)
             .child(self.render_header(pr.as_ref(), cx));
         if let Some(pr) = &pr {
             panel = panel.child(self.render_meta(pr, cx));
@@ -646,7 +669,24 @@ impl Render for PrPanel {
                     TabKind::Commits => self.render_commits(&detail, cx),
                     TabKind::Files => self.render_files(&detail, cx),
                 };
-                panel = panel.child(div().flex_none().child(bar)).child(body);
+                let tools = h_flex()
+                    .flex_none()
+                    .pr_3()
+                    .child(div().flex_1().min_w_0().child(bar))
+                    .when(
+                        !self.big && self.tab == TabKind::Files && self.file.is_some(),
+                        |d| {
+                            d.child(panel_tools(
+                                self.diff.read(cx).whole(),
+                                &self.focus,
+                                cx,
+                                cx.listener(|this, whole: &bool, _, cx| {
+                                    this.diff.update(cx, |d, cx| d.set_whole(*whole, cx))
+                                }),
+                            ))
+                        },
+                    );
+                panel = panel.child(tools).child(body);
             }
         }
         panel

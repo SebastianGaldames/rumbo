@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -18,6 +17,7 @@ use rumbo_core::forge::RemoteUrl;
 use rumbo_core::sync::FetchOutcome;
 
 use crate::open_in;
+use crate::smooth::SmoothScroll as _;
 use crate::state::{display_path, settings, t, ta};
 use crate::theme::{base_blue, pending};
 
@@ -649,7 +649,7 @@ impl Render for SummaryView {
                                     .track_scroll(&self.scroll)
                                     .child(v_flex().flex_none().children(rows).children(empty)),
                             )
-                            .vertical_scrollbar(&self.scroll),
+                            .smooth_scrollbar(&self.scroll),
                     ),
             )
     }

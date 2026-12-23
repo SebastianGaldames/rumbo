@@ -8,7 +8,6 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -23,6 +22,7 @@ use crate::detail::{DIFF_ROW, diff_line};
 use crate::diff_tools::{ChangeMarks, Marks, full_rows};
 use crate::icons;
 use crate::ops::{Choice, choose, notify_ok, show_error};
+use crate::smooth::SmoothScroll as _;
 use crate::state::{t, ta};
 
 /// What "whole file" shows for the chosen file.
@@ -649,7 +649,7 @@ impl ChangesPanel {
                             .flex_1()
                             .min_h_0()
                             .child(list)
-                            .vertical_scrollbar(&scroll),
+                            .smooth_scrollbar(&scroll),
                     )
                     .into_any_element()
             }

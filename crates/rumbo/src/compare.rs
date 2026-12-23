@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -14,7 +13,9 @@ use gpui_kit::*;
 use rumbo_core::history::Comparison;
 use rumbo_core::{Commit, FileChange};
 
+use crate::diff_tools::{file_button, open_large, panel_tools};
 use crate::diff_view::DiffView;
+use crate::smooth::SmoothScroll as _;
 use crate::state::{i18n, t, ta};
 use crate::theme::{change_color, change_letter};
 
@@ -40,6 +41,10 @@ pub struct ComparePanel {
     state: State,
     file: Option<usize>,
     diff: Entity<DiffView>,
+    /// The diff takes the whole repository view.
+    big: bool,
+    /// Enlarging starts from here, since the diff is not on screen.
+    focus: FocusHandle,
     scroll: ScrollHandle,
     generation: u64,
 }
@@ -47,8 +52,10 @@ pub struct ComparePanel {
 impl EventEmitter<CompareEvent> for ComparePanel {}
 
 impl ComparePanel {
-    /// The enlarge button of the diff shows "shrink" while large.
+    /// The diff shows only while large.
     pub fn set_big(&mut self, big: bool, cx: &mut Context<Self>) {
+        self.big = big;
+        cx.notify();
         self.diff.update(cx, |d, cx| d.set_big(big, cx));
     }
 
@@ -61,6 +68,8 @@ impl ComparePanel {
             state: State::Empty,
             file: None,
             diff: cx.new(DiffView::new),
+            big: false,
+            focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             generation: 0,
         }
@@ -278,13 +287,40 @@ impl ComparePanel {
                             .child(change_letter(f.kind)),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(f.path.clone()))
+                    .when(!self.big, |d| {
+                        let entity = cx.entity();
+                        d.child(file_button(i, cx, move |window, cx| {
+                            let focus = entity.update(cx, |this, cx| {
+                                this.select_file(i, cx);
+                                this.focus.clone()
+                            });
+                            open_large(&focus, window, cx);
+                        }))
+                    })
             })
             .collect();
         v_flex()
-            .child(section_title(
-                ta(cx, "compare-files", [("count", files.len().into())]),
-                muted_fg,
-            ))
+            .child(
+                h_flex()
+                    .pr_3()
+                    .child(
+                        section_title(
+                            ta(cx, "compare-files", [("count", files.len().into())]),
+                            muted_fg,
+                        )
+                        .flex_1(),
+                    )
+                    .when(!self.big && self.file.is_some(), |d| {
+                        d.child(panel_tools(
+                            self.diff.read(cx).whole(),
+                            &self.focus,
+                            cx,
+                            cx.listener(|this, whole: &bool, _, cx| {
+                                this.diff.update(cx, |d, cx| d.set_whole(*whole, cx))
+                            }),
+                        ))
+                    }),
+            )
             .when(files.is_empty(), |d| {
                 d.child(
                     div()
@@ -400,8 +436,8 @@ impl Render for ComparePanel {
                     ],
                 );
                 v_flex()
-                    .flex_none()
-                    .max_h(relative(0.55))
+                    .when(self.big, |d| d.flex_none().max_h(relative(0.55)))
+                    .when(!self.big, |d| d.flex_1().min_h_0())
                     .child(
                         div()
                             .px_4()
@@ -428,7 +464,7 @@ impl Render for ComparePanel {
                                     .child(self.commit_rows("only-b", only_b, &cmp.only_b, cx))
                                     .child(self.file_rows(&cmp.files, cx)),
                             )
-                            .vertical_scrollbar(&self.scroll),
+                            .smooth_scrollbar(&self.scroll),
                     )
                     .into_any_element()
             }
@@ -436,10 +472,11 @@ impl Render for ComparePanel {
         v_flex()
             .size_full()
             .bg(bg)
+            .track_focus(&self.focus)
             .child(header)
             .child(pickers)
             .child(body)
-            .when(matches!(self.state, State::Ready(_)), |d| {
+            .when(self.big && matches!(self.state, State::Ready(_)), |d| {
                 d.child(div().flex_1().min_h_0().child(self.diff.clone()))
             })
     }

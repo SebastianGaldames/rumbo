@@ -29,6 +29,7 @@ mod repo_view;
 mod settings_view;
 mod shortcuts;
 mod skeletons;
+mod smooth;
 mod splash;
 mod start;
 mod state;

@@ -34,3 +34,13 @@ keyring = "4"
 lto = true
 codegen-units = 1
 strip = true
+
+# To use Rumbo while working on it: drawn as fast as a release, built in
+# seconds after a change. `cargo run --profile daily -p rumbo`.
+[profile.daily]
+inherits = "dev"
+opt-level = 1
+debug = false
+
+[profile.daily.package."*"]
+opt-level = 3
