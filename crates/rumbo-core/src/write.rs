@@ -239,19 +239,44 @@ fn paths_of(files: &[FileChange]) -> Vec<&str> {
     out
 }
 
-fn with_paths<'a>(args: &[&'a str], paths: &[&'a str]) -> Vec<&'a str> {
-    let mut all = args.to_vec();
-    all.push("--");
-    all.extend_from_slice(paths);
-    all
+/// The `git` option (before the subcommand) that takes paths as they are
+/// written. Without it `[id].tsx` is a pattern that also matches `i.tsx`:
+/// discarding one would throw away the other. Needed wherever a file's path
+/// is handed to git.
+pub(crate) const LITERAL_PATHS: &str = "--literal-pathspecs";
+
+/// Bytes of paths given to one `git` run at most: Windows refuses command
+/// lines over 32,767 characters.
+const MAX_PATHS_BYTES: usize = 16_000;
+
+/// Runs `git <args> -- <paths>` with the paths taken as they are written,
+/// in as many runs as they need to fit in a command line.
+pub(crate) fn run_paths(repo: &Path, args: &[&str], paths: &[&str]) -> Result<(), Error> {
+    let mut rest = paths;
+    while !rest.is_empty() {
+        let mut bytes = 0;
+        let fit = rest
+            .iter()
+            .take_while(|p| {
+                bytes += p.len() + 3;
+                bytes <= MAX_PATHS_BYTES
+            })
+            .count()
+            .max(1);
+        let (now, later) = rest.split_at(fit);
+        let mut all = vec![LITERAL_PATHS];
+        all.extend_from_slice(args);
+        all.push("--");
+        all.extend_from_slice(now);
+        run_en(repo, &all)?;
+        rest = later;
+    }
+    Ok(())
 }
 
 /// Adds the files to the next commit (new and deleted files too).
 pub fn stage(repo: &Path, files: &[FileChange]) -> Result<(), Error> {
-    if files.is_empty() {
-        return Ok(());
-    }
-    run_en(repo, &with_paths(&["add", "-A"], &paths_of(files))).map(drop)
+    run_paths(repo, &["add", "-A"], &paths_of(files))
 }
 
 /// Adds every change in the working folder to the next commit.
@@ -271,17 +296,14 @@ pub fn unstage(repo: &Path, files: &[FileChange]) -> Result<(), Error> {
     }
     let paths = paths_of(files);
     if has_head(repo) {
-        run_en(repo, &with_paths(&["reset", "--quiet", "HEAD"], &paths)).map(drop)
+        run_paths(repo, &["reset", "--quiet", "HEAD"], &paths)
     } else {
         // Nothing committed yet: there is no HEAD to reset to.
-        run_en(
+        run_paths(
             repo,
-            &with_paths(
-                &["rm", "--cached", "--quiet", "-r", "--ignore-unmatch"],
-                &paths,
-            ),
+            &["rm", "--cached", "--quiet", "-r", "--ignore-unmatch"],
+            &paths,
         )
-        .map(drop)
     }
 }
 
@@ -293,19 +315,8 @@ pub fn discard(repo: &Path, files: &[FileChange]) -> Result<(), Error> {
         .iter()
         .cloned()
         .partition(|f| f.kind == ChangeKind::Untracked);
-    if !tracked.is_empty() {
-        run_en(
-            repo,
-            &with_paths(&["checkout", "--quiet"], &paths_of(&tracked)),
-        )?;
-    }
-    if !new.is_empty() {
-        run_en(
-            repo,
-            &with_paths(&["clean", "--force", "--quiet"], &paths_of(&new)),
-        )?;
-    }
-    Ok(())
+    run_paths(repo, &["checkout", "--quiet"], &paths_of(&tracked))?;
+    run_paths(repo, &["clean", "--force", "--quiet"], &paths_of(&new))
 }
 
 /// What to do with one block of a diff.
@@ -408,7 +419,9 @@ pub fn valid_ref_name(name: &str) -> bool {
 }
 
 /// Creates a branch at `start` (a commit id, branch or tag; `None` is the
-/// current commit) and optionally switches to it.
+/// current commit) and optionally switches to it. It follows no remote
+/// branch, not even one it starts at: a new branch made from `origin/main`
+/// must not push to `main`.
 pub fn create_branch(
     repo: &Path,
     name: &str,
@@ -424,7 +437,7 @@ pub fn create_branch(
     if switch {
         run_en(
             repo,
-            &["switch", "--quiet", "--no-guess", "-c", name, start],
+            &["switch", "--quiet", "--no-track", "-c", name, start],
         )
         .map(drop)
     } else {
@@ -635,5 +648,69 @@ mod tests {
             Err(Error::Hook(text)) => assert!(text.contains("trailing spaces"), "{text}"),
             other => panic!("hook failure expected, got {other:?}"),
         }
+    }
+
+    fn change(path: &str, kind: ChangeKind) -> FileChange {
+        FileChange {
+            path: path.into(),
+            old_path: None,
+            kind,
+        }
+    }
+
+    #[test]
+    fn paths_are_not_patterns() {
+        let repo = TempRepo::new("literal-paths");
+        repo.write("[id].tsx", "one\n");
+        repo.write("i.tsx", "one\n");
+        repo.commit("first");
+        repo.write("[id].tsx", "two\n");
+        repo.write("i.tsx", "work\n");
+        repo.write("[i].new", "new\n");
+        repo.write("i.new", "work\n");
+
+        let file = change("[id].tsx", ChangeKind::Modified);
+        stage(&repo.0, std::slice::from_ref(&file)).unwrap();
+        assert_eq!(repo.staged("i.tsx"), "one\n");
+        repo.git(&["add", "i.tsx"]);
+        unstage(&repo.0, std::slice::from_ref(&file)).unwrap();
+        assert_eq!(repo.staged("i.tsx"), "work\n");
+        repo.git(&["reset", "--quiet"]);
+
+        discard(&repo.0, &[file, change("[i].new", ChangeKind::Untracked)]).unwrap();
+        assert_eq!(repo.read("[id].tsx"), "one\n");
+        assert_eq!(repo.read("i.tsx"), "work\n");
+        assert!(!repo.0.join("[i].new").exists());
+        assert_eq!(repo.read("i.new"), "work\n");
+    }
+
+    #[test]
+    fn many_files_fit_in_the_command_line() {
+        let repo = TempRepo::new("many-files");
+        repo.write("a.txt", "a\n");
+        repo.commit("first");
+        let folder = "a-rather-long-folder-name-to-fill-the-command-line/".repeat(2);
+        let files: Vec<FileChange> = (0..400)
+            .map(|i| change(&format!("{folder}{i}.txt"), ChangeKind::Untracked))
+            .collect();
+        for f in &files {
+            repo.write(&f.path, "new\n");
+        }
+        stage(&repo.0, &files).unwrap();
+        unstage(&repo.0, &files).unwrap();
+        discard(&repo.0, &files).unwrap();
+        assert!(files.iter().all(|f| !repo.0.join(&f.path).exists()));
+    }
+
+    #[test]
+    fn a_new_branch_does_not_follow_the_remote_one_it_starts_at() {
+        let remote = TempRepo::bare("branch-track-remote");
+        let repo = TempRepo::clone_of("branch-track", &remote);
+        repo.write("a.txt", "a\n");
+        repo.commit("first");
+        repo.git(&["push", "--quiet", "origin", "HEAD:main"]);
+        create_branch(&repo.0, "feature", Some("origin/main"), true).unwrap();
+        assert_eq!(repo.current_branch(), "feature");
+        assert!(crate::sync::upstream(&repo.0).is_none());
     }
 }

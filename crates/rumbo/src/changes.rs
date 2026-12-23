@@ -453,6 +453,13 @@ impl ChangesPanel {
         if self.busy {
             return;
         }
+        if self.dirty_path().as_deref() == Some(file.path.as_str()) {
+            // Git takes the file on disk, and the editor closes when the
+            // file leaves its list: save or drop the edits first.
+            return self.guard(w, cx, move |this, w, cx| {
+                this.toggle_file(area, file, w, cx)
+            });
+        }
         self.move_file(area, &file);
         let files = vec![file];
         match area {
@@ -504,7 +511,9 @@ impl ChangesPanel {
         if self.work.unstaged.is_empty() {
             return;
         }
-        self.run("error-title-stage", false, w, cx, |r| write::stage_all(&r));
+        self.guard(w, cx, |this, w, cx| {
+            this.run("error-title-stage", false, w, cx, |r| write::stage_all(&r))
+        });
     }
 
     fn unstage_all(&mut self, w: &mut Window, cx: &mut Context<Self>) {

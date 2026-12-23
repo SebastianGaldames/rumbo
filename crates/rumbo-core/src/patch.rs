@@ -104,6 +104,7 @@ pub fn file_patch(repo: &Path, file: &FileChange, area: Area) -> Result<FilePatc
         });
     }
     let mut args = vec![
+        crate::write::LITERAL_PATHS,
         "diff",
         "--no-color",
         "--no-ext-diff",

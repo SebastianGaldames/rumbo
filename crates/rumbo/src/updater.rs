@@ -168,6 +168,10 @@ pub fn check(window: AnyWindowHandle, cx: &mut App) {
             .await;
         cx.update(|cx| match downloaded {
             Ok(pending) => {
+                // Turned off while it was downloading.
+                if settings(cx).auto_update != Some(true) {
+                    return;
+                }
                 let updates = cx.default_global::<Updates>();
                 updates.pending = Some(Arc::new(pending));
                 updates.status = Status::Ready(version.clone());
@@ -203,7 +207,8 @@ fn install(cx: &mut App, restart: bool) -> bool {
             installer_args: Some(vec!["/S".into()]),
         }
     });
-    if update.install(pending.bytes.clone()).is_err() {
+    if let Err(e) = update.install(pending.bytes.clone()) {
+        set_status(cx, Status::Failed(e.to_string()));
         return false;
     }
     cx.default_global::<Updates>().pending = None;
@@ -301,6 +306,8 @@ pub fn set_enabled(on: bool, window: AnyWindowHandle, cx: &mut App) {
     if on {
         check(window, cx);
     } else {
+        // One already downloaded must not install on close either.
+        cx.default_global::<Updates>().pending = None;
         set_status(cx, Status::Idle);
     }
 }

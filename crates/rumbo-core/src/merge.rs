@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::Error;
 use crate::sync::conflicted_files;
-use crate::write::{Run, check, run, run_en, spawn};
+use crate::write::{Run, check, run, run_paths, spawn};
 
 /// How an operation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +168,9 @@ pub fn continue_operation(repo: &Path, git_dir: &Path) -> Result<Outcome, Error>
                     "error: you need to resolve your current index first".into(),
                 ));
             }
-            &["commit", "--no-edit"]
+            // Without `--no-edit`, which would leave git's "# Conflicts:"
+            // notes in the message (no editor opens: see `no_editor`).
+            &["commit"]
         }
         Operation::Rebase => &["rebase", "--continue"],
         Operation::CherryPick => &["cherry-pick", "--continue"],
@@ -187,21 +189,66 @@ pub fn continue_operation(repo: &Path, git_dir: &Path) -> Result<Outcome, Error>
 
 /// Cancels the operation in progress and goes back to how things were
 /// before it started. With no operation (conflicts from applying a stash),
-/// the conflicted files go back to the last commit; the stash is kept.
+/// the files the stash touched go back to the last commit; the stash is
+/// kept, and so is what was already staged in other files.
 pub fn abort_operation(repo: &Path, git_dir: &Path) -> Result<(), Error> {
     let args: &[&str] = match in_progress(git_dir).map(|s| s.operation) {
         Some(Operation::Merge) => &["merge", "--abort"],
         Some(Operation::Rebase) => &["rebase", "--abort"],
         Some(Operation::CherryPick) => &["cherry-pick", "--abort"],
         Some(Operation::Revert) => &["revert", "--abort"],
-        None => &["reset", "--merge"],
+        None => return undo_stash(repo),
     };
     check(spawn(repo, args, no_editor())?).map(drop)
 }
 
+/// Puts back to the last commit the files of a stash that was applied with
+/// conflicts. (`git reset --merge` would also throw away what the person
+/// had staged in files the stash never touched.)
+fn undo_stash(repo: &Path) -> Result<(), Error> {
+    let names = |args: &[&str]| -> Result<Vec<String>, Error> {
+        let mut all = vec!["diff", "--name-only", "--no-renames", "-z"];
+        all.extend_from_slice(args);
+        Ok(run(repo, &all)?
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect())
+    };
+    let conflicted = conflicted_files(repo);
+    let mut undo = conflicted.clone();
+    for stash in crate::stash::list(repo)? {
+        let touched = names(&[&format!("{}^1", stash.id), &stash.id])?;
+        // The stash that was applied: git does not say which one it was.
+        if !conflicted.iter().all(|c| touched.contains(c)) {
+            continue;
+        }
+        // Files edited again since then keep their edits.
+        let edited = names(&[])?;
+        undo.extend(
+            names(&["--cached", "HEAD"])?
+                .into_iter()
+                .filter(|p| touched.contains(p) && !edited.contains(p) && !conflicted.contains(p)),
+        );
+        break;
+    }
+    let paths: Vec<&str> = undo.iter().map(String::as_str).collect();
+    run_paths(
+        repo,
+        &[
+            "restore",
+            "--quiet",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+        ],
+        &paths,
+    )
+}
+
 /// Marks a file as resolved (`git add`).
 pub fn mark_resolved(repo: &Path, path: &str) -> Result<(), Error> {
-    run_en(repo, &["add", "--", path]).map(drop)
+    run_paths(repo, &["add"], &[path])
 }
 
 /// A whole side of a conflicted file, in git's terms.
@@ -221,10 +268,10 @@ pub fn take_side(repo: &Path, path: &str, side: Side) -> Result<(), Error> {
         Side::Ours => "--ours",
         Side::Theirs => "--theirs",
     };
-    match run_en(repo, &["checkout", flag, "--", path]) {
+    match run_paths(repo, &["checkout", flag], &[path]) {
         Ok(_) => mark_resolved(repo, path),
         Err(Error::Git(text)) if text.contains("does not have") => {
-            run_en(repo, &["rm", "--quiet", "--", path]).map(drop)
+            run_paths(repo, &["rm", "--quiet"], &[path])
         }
         Err(e) => Err(e),
     }
@@ -299,6 +346,37 @@ mod tests {
         assert_eq!(repo.read("a.txt"), "one\nMAIN\nTOPIC\nthree\n");
         let parents = repo.git(&["log", "-1", "--format=%P"]);
         assert_eq!(parents.split_whitespace().count(), 2);
+        let message = repo.git(&["log", "-1", "--format=%B"]);
+        assert_eq!(message.trim(), "Merge branch 'topic'");
+    }
+
+    #[test]
+    fn undoing_a_stash_keeps_what_was_staged() {
+        let repo = TempRepo::new("stash-undo");
+        for f in ["a.txt", "b.txt", "mine.txt"] {
+            repo.write(f, "one\n");
+        }
+        repo.commit("first");
+        repo.write("a.txt", "stashed\n");
+        repo.write("b.txt", "stashed\n");
+        repo.write("added.txt", "stashed\n");
+        repo.git(&["add", "added.txt"]);
+        crate::stash::save(&repo.0, None, false).unwrap();
+        repo.write("a.txt", "other\n");
+        repo.commit("second");
+        repo.write("mine.txt", "my work\n");
+        repo.git(&["add", "mine.txt"]);
+
+        let out = crate::stash::apply(&repo.0, 0, true).unwrap();
+        assert_eq!(out, Outcome::Conflicts(1));
+        abort_operation(&repo.0, &git_dir(&repo)).unwrap();
+        assert_eq!(repo.read("a.txt"), "other\n");
+        assert_eq!(repo.read("b.txt"), "one\n");
+        assert!(!repo.0.join("added.txt").exists());
+        assert_eq!(repo.read("mine.txt"), "my work\n");
+        assert_eq!(repo.staged("mine.txt"), "my work\n");
+        assert_eq!(repo.git(&["status", "--short"]).trim(), "M  mine.txt");
+        assert_eq!(crate::stash::list(&repo.0).unwrap().len(), 1);
     }
 
     #[test]

@@ -451,6 +451,12 @@ impl ChangesPanel {
                 }
             };
         }
+        self.save_whole(false, window, cx)
+    }
+
+    /// Writes the whole file being edited. When it changed on disk
+    /// meanwhile, asks which version stays, unless `overwrite` is set.
+    fn save_whole(&mut self, overwrite: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let FileView::Edit(e) = &mut self.file_view else {
             return true;
         };
@@ -461,7 +467,12 @@ impl ChangesPanel {
             return true;
         }
         let text = editor.read(cx).value().to_string();
-        match edit::write_file(&self.repo, &e.path, &e.file, &text) {
+        let written = if overwrite {
+            edit::write_file(&self.repo, &e.path, &e.file, &text)
+        } else {
+            edit::save_file(&self.repo, &e.path, &e.file, &e.saved, &text)
+        };
+        match written {
             Ok(()) => {
                 e.saved = text;
                 e.dirty = false;
@@ -472,11 +483,42 @@ impl ChangesPanel {
                 cx.notify();
                 true
             }
+            Err(EditError::Changed) => {
+                let path = e.path.clone();
+                self.ask_overwrite(path, window, cx);
+                false
+            }
             Err(err) => {
                 self.show_edit_error(&err, window, cx);
                 false
             }
         }
+    }
+
+    /// The file changed on disk since the editor read it: keep the
+    /// editor's text or the disk's.
+    fn ask_overwrite(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        let reload = {
+            let weak = weak.clone();
+            move |_: &mut Window, cx: &mut App| {
+                weak.update(cx, |this, cx| this.drop_edits(cx)).ok();
+            }
+        };
+        let overwrite = move |window: &mut Window, cx: &mut App| {
+            weak.update(cx, |this, cx| this.save_whole(true, window, cx))
+                .ok();
+        };
+        choose(
+            window,
+            ta(cx, "edit-conflict-title", [("file", path.into())]),
+            t(cx, "edit-conflict-body"),
+            vec![
+                Choice::new(t(cx, "edit-conflict-reload"), false, reload),
+                Choice::new(t(cx, "edit-conflict-overwrite"), true, overwrite),
+            ],
+            cx,
+        );
     }
 
     fn show_edit_error(&self, e: &EditError, window: &mut Window, cx: &mut Context<Self>) {
