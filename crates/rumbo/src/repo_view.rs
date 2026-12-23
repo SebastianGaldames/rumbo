@@ -47,6 +47,8 @@ use crate::theme::{author_color, initials, pending, slot_color};
 
 #[path = "branch_col.rs"]
 mod branch_col;
+#[path = "graph_cols.rs"]
+mod graph_cols;
 #[path = "pr_ops.rs"]
 mod pr_ops;
 #[path = "repo_ops.rs"]
@@ -220,7 +222,6 @@ pub struct RepoView {
     work: Rc<WorkingChanges>,
     items: Rc<Vec<ListItem>>,
     expanded: HashSet<usize>,
-    show_all: bool,
     /// The left column lists every branch, not only the newest ones.
     all_branches: bool,
     selected: Option<Sel>,
@@ -263,6 +264,9 @@ pub struct RepoView {
     palette: Option<Entity<Palette>>,
     _palette_sub: Option<Subscription>,
     resizable: Entity<ResizableState>,
+    /// Width of the branch column while its edge is dragged; else the
+    /// settings have it.
+    labels_drag: Option<f32>,
     left_scroll: ScrollHandle,
     /// Remote names and hosts, for the branch column's tooltips.
     remotes: Rc<Vec<(String, String)>>,
@@ -287,8 +291,6 @@ pub struct RepoView {
     /// Counts the reads of the uncommitted changes: only the last counts.
     changes_generation: u64,
     reload_again: bool,
-    /// Commit to select once the graph is rebuilt.
-    select_after: Option<String>,
     placeholder_lang: Option<rumbo_i18n::Lang>,
     timing: Option<Instant>,
     _subscriptions: Vec<Subscription>,
@@ -393,7 +395,6 @@ impl RepoView {
             work: Rc::new(WorkingChanges::default()),
             items: Rc::new(Vec::new()),
             expanded: HashSet::new(),
-            show_all: false,
             all_branches: false,
             selected: None,
             scroll: UniformListScrollHandle::new(),
@@ -425,6 +426,7 @@ impl RepoView {
             palette: None,
             _palette_sub: None,
             resizable: cx.new(|_| ResizableState::default()),
+            labels_drag: None,
             left_scroll: ScrollHandle::new(),
             remotes: Rc::new(Vec::new()),
             avatars: Rc::new(HashMap::new()),
@@ -439,7 +441,6 @@ impl RepoView {
             reading: false,
             changes_generation: 0,
             reload_again: false,
-            select_after: None,
             placeholder_lang: None,
             timing: None,
             _subscriptions: subscriptions,
@@ -493,7 +494,8 @@ impl RepoView {
         let generation = self.generation;
         let path = self.path.clone();
         let options = Options {
-            show_all: self.show_all,
+            // Everyone's branches: the ones on a remote show too.
+            show_all: true,
             colors: settings(cx).colors_of(&self.path),
         };
         let started = Instant::now();
@@ -664,11 +666,10 @@ impl RepoView {
     }
 
     fn apply(&mut self, snap: Arc<RepoSnapshot>, graph: Graph, cx: &mut Context<Self>) {
-        let asked = self.select_after.take();
         // The same commit again: a panel open over it (a comparison, a
         // file's history) stays.
-        let panel = asked.is_none().then_some((self.right, self.panel_open));
-        let keep = asked.or_else(|| self.selected_id());
+        let (right, open) = (self.right, self.panel_open);
+        let keep = self.selected_id();
         let path = self.path.clone();
         let colors = graph.colors.clone();
         if settings(cx).colors_of(&path) != colors {
@@ -702,9 +703,7 @@ impl RepoView {
         match keep {
             Some(id) => {
                 self.select_commit_id(&id, false, cx);
-                if let Some((right, open)) = panel
-                    && right != Right::Detail
-                {
+                if right != Right::Detail {
                     self.right = right;
                     self.panel_open = open;
                 }
@@ -828,42 +827,6 @@ impl RepoView {
                     this.selected = None;
                 }
                 this.rebuild_items();
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Lays out the graph again (after showing or hiding branches).
-    fn relayout(&mut self, cx: &mut Context<Self>) {
-        if self.reading {
-            // What is being read would be dropped: read it again, with the
-            // new layout.
-            return self.reload(cx);
-        }
-        let Some(loaded) = self.loaded.clone() else {
-            return;
-        };
-        let options = Options {
-            show_all: self.show_all,
-            colors: settings(cx).colors_of(&self.path),
-        };
-        let snap = loaded.snap.clone();
-        self.generation += 1;
-        let generation = self.generation;
-        cx.spawn(async move |this, cx| {
-            let graph = cx
-                .background_executor()
-                .spawn(async move { Graph::new(&snap, &options) })
-                .await;
-            this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                this.apply(loaded.snap.clone(), graph, cx);
-                // The snapshot's changes are as old as the snapshot.
-                this.refresh_changes(cx);
                 cx.notify();
             })
             .ok();
@@ -1032,8 +995,7 @@ impl RepoView {
         cx.notify();
     }
 
-    /// Selects a commit by id, opening its fold or showing all branches if
-    /// it is hidden.
+    /// Selects a commit by id, opening its fold if it is in one.
     fn select_commit_id(&mut self, id: &str, scroll: bool, cx: &mut Context<Self>) {
         let Some(loaded) = self.loaded.clone() else {
             return;
@@ -1049,11 +1011,6 @@ impl RepoView {
                 }
                 self.rebuild_items();
                 self.select(Sel::Commit(index as u32), scroll, cx);
-            }
-            None if !self.show_all => {
-                self.show_all = true;
-                self.select_after = Some(id.to_string());
-                self.relayout(cx);
             }
             None => self.rebuild_items(),
         }
@@ -1078,12 +1035,6 @@ impl RepoView {
             self.right = right;
             self.panel_open = open;
         }
-        cx.notify();
-    }
-
-    fn toggle_show_all(&mut self, cx: &mut Context<Self>) {
-        self.show_all = !self.show_all;
-        self.relayout(cx);
         cx.notify();
     }
 
@@ -2573,12 +2524,7 @@ impl RepoView {
                             .hover(|s| s.bg(cx.theme().list_hover))
                             .child(label)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                // Remote branches and tags show in the graph
-                                // along with the whole list.
                                 this.all_branches = !this.all_branches;
-                                if this.show_all != this.all_branches {
-                                    this.toggle_show_all(cx);
-                                }
                                 cx.notify();
                             })),
                     );
@@ -2718,6 +2664,7 @@ impl RepoView {
         let graph = &loaded.graph;
         let snap = &loaded.snap;
         let width = graph_width(graph.lanes_used);
+        let labels = self.labels_width(cx);
         let current = snap.summary.current_branch.clone();
         let head = snap.summary.head.clone();
         let current_branch = snap.summary.current_branch.clone();
@@ -2785,60 +2732,62 @@ impl RepoView {
                             .map_or(0, |r| graph.rows[r].lane);
                         let color = pending(dark);
                         let stashed = self.stashes.len();
-                        row.child(graph_lead(graph_paint::wip_cell(lane, color, width, bg)))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(color)
-                                    .child(ta(
-                                        cx,
-                                        "uncommitted",
-                                        [("count", self.changes.len().into())],
-                                    )),
-                            )
-                            .when(stashed > 0, |d| {
-                                let tip = ta(cx, "stash-waiting", [("count", stashed.into())]);
-                                d.child(
-                                    h_flex()
-                                        .id("wip-stash")
-                                        .flex_none()
-                                        .gap_1()
-                                        .px_1p5()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(border)
-                                        .text_xs()
-                                        .text_color(muted_fg)
-                                        .child(Icon::new(crate::icons::STASH).xsmall())
-                                        .child(stashed.to_string())
-                                        .tooltip(move |window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                                .build(window, cx)
-                                        }),
-                                )
-                            })
-                            .into_any_element()
-                    }
-                    ListItem::Fold(range) => {
-                        let first = &graph.rows[range.start];
-                        row.child(graph_lead(graph_paint::fold_cell(first, width, dark)))
-                            .child(
+                        row.child(graph_lead(
+                            labels,
+                            graph_paint::wip_cell(lane, color, width, bg),
+                        ))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(color)
+                                .child(ta(
+                                    cx,
+                                    "uncommitted",
+                                    [("count", self.changes.len().into())],
+                                )),
+                        )
+                        .when(stashed > 0, |d| {
+                            let tip = ta(cx, "stash-waiting", [("count", stashed.into())]);
+                            d.child(
                                 h_flex()
+                                    .id("wip-stash")
+                                    .flex_none()
                                     .gap_1()
-                                    .px_2()
+                                    .px_1p5()
                                     .rounded_md()
                                     .border_1()
                                     .border_color(border)
                                     .text_xs()
                                     .text_color(muted_fg)
-                                    .child(Icon::new(IconName::ChevronsUpDown).xsmall())
-                                    .child(ta(
-                                        cx,
-                                        "folded-commits",
-                                        [("count", range.len().into())],
-                                    )),
+                                    .child(Icon::new(crate::icons::STASH).xsmall())
+                                    .child(stashed.to_string())
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                            .build(window, cx)
+                                    }),
                             )
-                            .into_any_element()
+                        })
+                        .into_any_element()
+                    }
+                    ListItem::Fold(range) => {
+                        let first = &graph.rows[range.start];
+                        row.child(graph_lead(
+                            labels,
+                            graph_paint::fold_cell(first, width, dark),
+                        ))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .px_2()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(border)
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(Icon::new(IconName::ChevronsUpDown).xsmall())
+                                .child(ta(cx, "folded-commits", [("count", range.len().into())])),
+                        )
+                        .into_any_element()
                     }
                     ListItem::Row(_) | ListItem::Match(_) => {
                         let (c, graph_row) = match item {
@@ -2985,6 +2934,7 @@ impl RepoView {
     }
 
     fn render_center(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.keep_labels_width(cx);
         let theme = cx.theme();
         let dark = theme.is_dark();
         let (bg, muted_fg, muted, border, danger) = (
@@ -3087,7 +3037,9 @@ impl RepoView {
                 .flex_1()
                 .min_h_0()
                 .child(list)
-                .vertical_scrollbar(&self.scroll),
+                .when(count > 0, |d| d.child(self.labels_edge(cx)))
+                .vertical_scrollbar(&self.scroll)
+                .on_drag_move(cx.listener(Self::drag_labels_edge)),
         )
     }
 }
@@ -3105,17 +3057,17 @@ struct CommitMenu {
     marked: Vec<String>,
 }
 
-fn empty_labels() -> Div {
-    div().flex_none().w(px(branch_col::LABEL_WIDTH))
+fn empty_labels(width: f32) -> Div {
+    div().flex_none().w(px(width))
 }
 
 /// An empty branch column and `cell` right after it, with no gap, so the
 /// cell's lanes line up with the commit rows' lanes.
-fn graph_lead(cell: impl IntoElement) -> Div {
+fn graph_lead(labels: f32, cell: impl IntoElement) -> Div {
     h_flex()
         .flex_none()
         .h_full()
-        .child(empty_labels())
+        .child(empty_labels(labels))
         .child(cell)
 }
 

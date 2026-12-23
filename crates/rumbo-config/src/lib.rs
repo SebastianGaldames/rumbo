@@ -143,6 +143,9 @@ pub struct Settings {
     /// The prefix used last, empty for none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_prefix: Option<String>,
+    /// Width of the graph's branch column, when dragged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph_labels: Option<u32>,
     /// The code editor that opens repositories (its command, such as
     /// `code`); `None` is the first one installed.
     #[serde(skip_serializing_if = "Option::is_none")]

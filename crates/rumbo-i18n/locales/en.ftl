@@ -1028,3 +1028,4 @@ settings-prefixes-about = They go before the name, as in fix/PROJ-123. When you 
 settings-prefix-placeholder = Another prefix, such as hotfix
 settings-prefix-add = Add
 settings-prefix-remove = Remove from the list
+graph-edge-labels = Drag to make the branch names wider. Double click: usual width
