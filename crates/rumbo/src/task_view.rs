@@ -7,7 +7,6 @@
 //! says so first.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -29,6 +28,7 @@ use crate::board::stage_color;
 use crate::jira_account::explain;
 use crate::state::{t, ta};
 use crate::task_delete::Done;
+use crate::task_links::{LinkPicker, Picked};
 
 enum State {
     Loading,
@@ -56,12 +56,7 @@ pub struct TaskView {
     editing: bool,
     adding: Adding,
     subtask: Entity<InputState>,
-    search: Entity<InputState>,
-    kinds: Vec<LinkKind>,
-    kind: usize,
-    /// Cards found to link; `None` while they are searched.
-    found: Option<Vec<Related>>,
-    search_generation: u64,
+    links: Entity<LinkPicker>,
     generation: u64,
     busy: bool,
     error: Option<String>,
@@ -87,7 +82,7 @@ pub fn open(login: Login, key: String, changed: Done, window: &mut Window, cx: &
     });
 }
 
-fn problem(e: &AccountError, cx: &App) -> String {
+pub fn problem(e: &AccountError, cx: &App) -> String {
     match e {
         AccountError::Denied => t(cx, "task-not-allowed"),
         AccountError::Other(e) if e == "file too big" => t(cx, "task-file-too-big"),
@@ -98,7 +93,7 @@ fn problem(e: &AccountError, cx: &App) -> String {
 }
 
 /// `1.4 MB`.
-fn size_text(bytes: u64) -> String {
+pub fn size_text(bytes: u64) -> String {
     match bytes {
         0..=1023 => format!("{bytes} B"),
         1024..=1_048_575 => format!("{} KB", bytes / 1024),
@@ -122,8 +117,7 @@ impl TaskView {
         });
         let subtask =
             cx.new(|cx| InputState::new(window, cx).placeholder(t(cx, "task-subtask-placeholder")));
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t(cx, "task-link-placeholder")));
+        let links = cx.new(|cx| LinkPicker::new(login.clone(), window, cx));
         let subscriptions = vec![
             cx.subscribe_in(
                 &title,
@@ -148,10 +142,8 @@ impl TaskView {
                     this.add_subtask(window, cx);
                 }
             }),
-            cx.subscribe_in(&search, window, |this, _, e: &InputEvent, _, cx| {
-                if matches!(e, InputEvent::Change) {
-                    this.find(cx);
-                }
+            cx.subscribe_in(&links, window, |this, _, e: &Picked, window, cx| {
+                this.add_link(e.kind.clone(), e.card.key.clone(), window, cx)
             }),
         ];
         let mut this = Self {
@@ -164,11 +156,7 @@ impl TaskView {
             editing: false,
             adding: Adding::Nothing,
             subtask,
-            search,
-            kinds: Vec::new(),
-            kind: 0,
-            found: None,
-            search_generation: 0,
+            links,
             generation: 0,
             busy: false,
             error: None,
@@ -418,19 +406,15 @@ impl TaskView {
             return cx.notify();
         }
         self.adding = adding;
-        let input = match adding {
-            Adding::Link => self.search.clone(),
-            _ => self.subtask.clone(),
-        };
-        input.update(cx, |s, cx| {
-            s.set_value("", window, cx);
-            s.focus(window, cx);
-        });
         if adding == Adding::Link {
-            self.find(cx);
-            if self.kinds.is_empty() {
-                self.load_kinds(cx);
-            }
+            let key = self.key.clone();
+            self.links
+                .update(cx, |l, cx| l.start(vec![key], window, cx));
+        } else {
+            self.subtask.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.focus(window, cx);
+            });
         }
         cx.notify();
     }
@@ -452,67 +436,13 @@ impl TaskView {
         );
     }
 
-    fn load_kinds(&mut self, cx: &mut Context<Self>) {
-        let login = self.login.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { login.link_kinds() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(kinds) => this.kinds = kinds,
-                    Err(e) => this.error = Some(problem(&e, cx)),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Searches the cards to link, once typing stops for a moment.
-    fn find(&mut self, cx: &mut Context<Self>) {
-        self.search_generation += 1;
-        let generation = self.search_generation;
-        let words = self.search.read(cx).value().to_string();
-        self.found = None;
-        cx.notify();
-        let login = self.login.clone();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(300))
-                .await;
-            let current = this.read_with(cx, |this, _| this.search_generation == generation);
-            if !current.unwrap_or(false) {
-                return;
-            }
-            let result = cx
-                .background_executor()
-                .spawn(async move { login.find_cards(&words) })
-                .await;
-            this.update(cx, |this, cx| {
-                if this.search_generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(cards) => this.found = Some(cards),
-                    Err(e) => {
-                        this.found = Some(Vec::new());
-                        this.error = Some(problem(&e, cx));
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn add_link(&mut self, other: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(kind) = self.kinds.get(self.kind).cloned() else {
-            return;
-        };
+    fn add_link(
+        &mut self,
+        kind: LinkKind,
+        other: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.change(
             window,
             cx,
@@ -551,24 +481,6 @@ impl TaskView {
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             )
             .into_any_element()
-    }
-
-    fn section(&self, title: String, action: Option<AnyElement>, body: AnyElement) -> Div {
-        v_flex()
-            .gap_1p5()
-            .child(
-                h_flex()
-                    .h(px(24.0))
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .children(action),
-            )
-            .child(body)
     }
 
     /// Another card in a list: opens here.
@@ -736,7 +648,7 @@ impl TaskView {
                         )
                         .child(self.note("task-description-help", cx)),
                 );
-            return self.section(title, None, body.into_any_element());
+            return section(title, None, body.into_any_element());
         }
         let edit = d.editable.is_some().then(|| {
             Button::new("task-edit-description")
@@ -762,7 +674,7 @@ impl TaskView {
             .when(d.editable.is_none(), |el| {
                 el.child(self.note("task-description-rich", cx))
             });
-        self.section(title, edit, body.into_any_element())
+        section(title, edit, body.into_any_element())
     }
 
     fn add_button(
@@ -824,7 +736,7 @@ impl TaskView {
                 }))
                 .into_any_element()
         };
-        self.section(t(cx, "task-files"), add, body)
+        section(t(cx, "task-files"), add, body)
     }
 
     fn render_subtasks(&self, d: &CardDetail, cx: &mut Context<Self>) -> Div {
@@ -862,7 +774,7 @@ impl TaskView {
                         ),
                 )
             });
-        self.section(t(cx, "task-subtasks"), add, body.into_any_element())
+        section(t(cx, "task-subtasks"), add, body.into_any_element())
     }
 
     fn render_links(&self, d: &CardDetail, cx: &mut Context<Self>) -> Div {
@@ -906,109 +818,31 @@ impl TaskView {
                 el.child(self.note("task-none", cx))
             })
             .children(rows)
-            .when(adding, |el| el.child(self.render_link_form(d, cx)));
-        self.section(t(cx, "task-links"), add, body.into_any_element())
-    }
-
-    fn render_link_form(&self, d: &CardDetail, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted_fg, hover, border) = (theme.muted_foreground, theme.list_hover, theme.border);
-        let weak = cx.entity().downgrade();
-        let labels: Vec<String> = self.kinds.iter().map(|k| k.label.clone()).collect();
-        let chosen = self.kind;
-        let kind = Button::new("task-link-kind")
-            .outline()
-            .small()
-            .label(
-                labels
-                    .get(chosen)
-                    .cloned()
-                    .unwrap_or_else(|| t(cx, "task-loading")),
-            )
-            .dropdown_caret(true)
-            .disabled(self.busy || labels.is_empty())
-            .dropdown_menu(move |mut menu, _, _| {
-                for (i, label) in labels.iter().enumerate() {
-                    let weak = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .checked(i == chosen)
-                            .on_click(move |_, _, cx| {
-                                weak.update(cx, |this, cx| {
-                                    this.kind = i;
-                                    cx.notify();
-                                })
-                                .ok();
-                            }),
-                    );
-                }
-                menu
-            });
-        let found: Vec<AnyElement> = match &self.found {
-            None => vec![crate::skeletons::lines(3)],
-            Some(cards) => {
-                let rows: Vec<AnyElement> = cards
-                    .iter()
-                    .filter(|c| c.key != d.card.key)
-                    .map(|c| {
-                        let key = c.key.clone();
-                        h_flex()
-                            .id(SharedString::from(format!("found-{}", c.key)))
-                            .px_2()
-                            .py_1()
-                            .gap_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.add_link(key.clone(), window, cx)
-                            }))
-                            .child(dot(c.stage, cx))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child(c.key.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .child(c.title.clone()),
-                            )
-                            .into_any_element()
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    vec![self.note("task-link-none", cx)]
-                } else {
-                    rows
-                }
-            }
-        };
-        v_flex()
-            .mt_1()
-            .p_2()
-            .gap_2()
-            .rounded_md()
-            .border_1()
-            .border_color(border)
-            .child(
-                h_flex().gap_2().child(kind).child(
-                    div()
-                        .flex_1()
-                        .child(Input::new(&self.search).small().disabled(self.busy)),
-                ),
-            )
-            .child(v_flex().children(found))
-            .into_any_element()
+            .when(adding, |el| el.child(self.links.clone()));
+        section(t(cx, "task-links"), add, body.into_any_element())
     }
 }
 
-fn dot(stage: Stage, cx: &App) -> impl IntoElement {
+/// A part of a card: its name, a button to add to it and what it has.
+pub fn section(title: String, action: Option<AnyElement>, body: AnyElement) -> Div {
+    v_flex()
+        .gap_1p5()
+        .child(
+            h_flex()
+                .h(px(24.0))
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .children(action),
+        )
+        .child(body)
+}
+
+pub fn dot(stage: Stage, cx: &App) -> impl IntoElement {
     let color = stage_color(stage, cx);
     div()
         .flex_none()

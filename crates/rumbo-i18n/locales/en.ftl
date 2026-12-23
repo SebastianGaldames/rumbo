@@ -945,6 +945,11 @@ action-board = Open the Jira board
 sc-board = Jira board
 task-new = New card
 task-new-with-branch = New card and its branch
+task-new-add = Add
+task-new-remove = Remove
+task-new-unsaved = What you wrote on the card will be lost. Cancel again to discard it.
+task-new-missed = { $key } was created, but this could not be added:
+    { $list }
 task-title = What needs to be done
 task-title-empty = Write a title for the card.
 task-create = Create

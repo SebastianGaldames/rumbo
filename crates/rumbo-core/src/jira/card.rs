@@ -1,7 +1,7 @@
 //! One Jira card in full: its text, files, subtasks and links to other
 //! cards, and changing them.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -75,6 +75,25 @@ pub struct LinkKind {
     outward: bool,
     /// Both sides read the same ("relates to").
     same: bool,
+}
+
+/// What goes on a new card once it exists: Jira takes these one by one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extras {
+    pub files: Vec<PathBuf>,
+    /// The subtasks' titles.
+    pub subtasks: Vec<String>,
+    /// How the card relates to others, by their key.
+    pub links: Vec<(LinkKind, String)>,
+}
+
+/// Something of [`Extras`] that did not get onto the card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missed {
+    /// The file's name, the subtask's title or the other card's key.
+    pub what: String,
+    /// Why; `None` when the project has no subtasks.
+    pub error: Option<AccountError>,
 }
 
 /// A refusal to read or change one card: Jira answers 404 as well when the
@@ -185,6 +204,32 @@ impl Login {
         } });
         let made = self.post("/rest/api/3/issue", &body)?;
         Ok(Some(text(&made["key"]).unwrap_or_default()))
+    }
+
+    /// Puts files, subtasks and links on a card just made. One that fails
+    /// does not stop the rest; gives the ones that did.
+    pub fn add_extras(&self, key: &str, extras: &Extras) -> Vec<Missed> {
+        let mut missed = Vec::new();
+        let mut note = |what: String, error| missed.push(Missed { what, error });
+        for path in &extras.files {
+            if let Err(e) = self.attach(key, path) {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                note(name.to_string_lossy().into_owned(), Some(e));
+            }
+        }
+        for title in &extras.subtasks {
+            match self.add_subtask(key, title) {
+                Ok(Some(_)) => {}
+                Ok(None) => note(title.clone(), None),
+                Err(e) => note(title.clone(), Some(e)),
+            }
+        }
+        for (kind, other) in &extras.links {
+            if let Err(e) = self.add_link(key, kind, other) {
+                note(other.clone(), Some(e));
+            }
+        }
+        missed
     }
 
     /// The ways to link two cards the site has, "relates to" first.
