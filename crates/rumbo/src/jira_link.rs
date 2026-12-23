@@ -12,7 +12,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use rumbo_config::{JiraAccount, JiraLink};
+use rumbo_config::{JiraAccount, JiraLink, Settings};
 use rumbo_core::jira::{Login, Project};
 
 use crate::jira_account::explain;
@@ -21,7 +21,10 @@ use crate::state::{settings, t, ta, update_settings};
 /// The folder whose Jira a repository uses (its project's, or its own when
 /// it was opened without one), and its name.
 pub fn place_of(repo: &Path, cx: &App) -> (PathBuf, String) {
-    let s = settings(cx);
+    place_in(settings(cx), repo)
+}
+
+pub fn place_in(s: &Settings, repo: &Path) -> (PathBuf, String) {
     let project = s.project_of(repo).and_then(|i| s.projects.get(i));
     if let Some(p) = project
         && let Some(root) = &p.root
@@ -39,7 +42,11 @@ pub fn folder_name(path: &Path) -> String {
 
 /// The Jira a folder uses, for requests.
 pub fn login_for(place: &Path, cx: &App) -> Option<Login> {
-    settings(cx).jira_link(place).map(|l| Login {
+    login_in(settings(cx), place)
+}
+
+pub fn login_in(s: &Settings, place: &Path) -> Option<Login> {
+    s.jira_link(place).map(|l| Login {
         site: l.site.clone(),
         email: l.email.clone(),
         projects: l.projects.clone(),

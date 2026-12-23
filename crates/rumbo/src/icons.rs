@@ -15,6 +15,7 @@ icon_assets!(
         Maximize2,
         Minimize2,
         Save,
+        GitCommitHorizontal,
         Pencil,
         GitMerge,
         GitCompare,
@@ -95,6 +96,7 @@ pub const TAG: IconName = IconName::Tag;
 pub const EXPAND: IconName = IconName::Maximize2;
 pub const SHRINK: IconName = IconName::Minimize2;
 pub const SAVE: IconName = IconName::Save;
+pub const COMMIT: IconName = IconName::GitCommitHorizontal;
 pub const EDIT: IconName = IconName::Pencil;
 pub const MERGE: IconName = IconName::GitMerge;
 pub const COMPARE: IconName = IconName::GitCompare;

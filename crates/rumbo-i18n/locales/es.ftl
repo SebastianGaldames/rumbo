@@ -1044,3 +1044,27 @@ settings-prefix-placeholder = Otro prefijo, por ejemplo hotfix
 settings-prefix-add = Añadir
 settings-prefix-remove = Quitar de la lista
 graph-edge-labels = Arrastra para ensanchar los nombres de las ramas. Doble clic: ancho normal
+ai-section = Tu IA
+ai-title = Tu IA quiere hacer esto en { $repo }
+ai-note = No se hace nada hasta que lo apruebes.
+ai-approve = Aprobar
+ai-card = Nueva tarjeta de Jira en { $name } ({ $title })
+ai-subtask = Subtarea: { $title }
+ai-card-doing = La tarjeta quedará en curso.
+ai-branch = Nueva rama { $name }
+ai-branch-from = Parte de { $from }
+ai-commit = { $count ->
+    [one] Commit de 1 archivo en { $branch }
+   *[other] Commit de { $count } archivos en { $branch }
+}
+ai-skipped = Quedan fuera porque pueden tener claves: { $list }
+ai-push = Subir a { $target }
+ai-pr = Pull request hacia { $base }
+ai-pr-draft = Pull request en borrador hacia { $base }
+ai-about = Rumbo no tiene IA propia. Conecta la que ya usas y pídele las cosas con tus palabras, por ejemplo “sube estos cambios con su tarjeta y pull request”: Rumbo hace todos los pasos de una vez, así que tu IA gasta muchos menos tokens.
+ai-about-approve = Rumbo siempre te muestra lo que va a hacer y espera tu aprobación. Tu IA nunca ve tus claves de GitHub ni de Jira.
+ai-how-claude = Ejecuta esto una vez en una terminal:
+ai-how-codex = Añade esto al archivo .codex/config.toml de tu carpeta personal:
+ai-tip = Empieza una conversación nueva para cada tarea: una larga se vuelve a leer completa en cada paso.
+ai-copy = Copiar
+ai-copied = Copiado

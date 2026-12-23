@@ -1035,3 +1035,27 @@ settings-prefix-placeholder = Another prefix, such as hotfix
 settings-prefix-add = Add
 settings-prefix-remove = Remove from the list
 graph-edge-labels = Drag to make the branch names wider. Double click: usual width
+ai-section = Your AI
+ai-title = Your AI wants to do this in { $repo }
+ai-note = Nothing is done until you approve it.
+ai-approve = Approve
+ai-card = New Jira card in { $name } ({ $title })
+ai-subtask = Subtask: { $title }
+ai-card-doing = The card will show the work as in progress.
+ai-branch = New branch { $name }
+ai-branch-from = Starts at { $from }
+ai-commit = { $count ->
+    [one] Commit of 1 file on { $branch }
+   *[other] Commit of { $count } files on { $branch }
+}
+ai-skipped = Left out because they may hold secrets: { $list }
+ai-push = Push to { $target }
+ai-pr = Pull request into { $base }
+ai-pr-draft = Draft pull request into { $base }
+ai-about = Rumbo has no AI of its own. Connect the one you already use and ask it in your own words, for example “push these changes with their card and pull request”: Rumbo does all the steps at once, so your AI spends far fewer tokens.
+ai-about-approve = Rumbo always shows you what it will do and waits for your approval. Your AI never sees your GitHub or Jira keys.
+ai-how-claude = Run this once in a terminal:
+ai-how-codex = Add this to the file .codex/config.toml in your home folder:
+ai-tip = Start a new conversation for each task: a long one is read again in full at every step.
+ai-copy = Copy
+ai-copied = Copied
