@@ -1037,3 +1037,4 @@ settings-prefixes-about = Van antes del nombre, como en fix/PROJ-123. Al crear u
 settings-prefix-placeholder = Otro prefijo, por ejemplo hotfix
 settings-prefix-add = Añadir
 settings-prefix-remove = Quitar de la lista
+graph-edge-labels = Arrastra para ensanchar los nombres de las ramas. Doble clic: ancho normal

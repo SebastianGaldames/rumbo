@@ -21,7 +21,7 @@ use crate::ops::confirm;
 use crate::state::{t, ta};
 use crate::theme::slot_color;
 
-/// Width of the branch column.
+/// Width of the branch column, until the person drags its edge.
 pub const LABEL_WIDTH: f32 = 184.0;
 
 /// A branch: the ref name git operations use (`main`, `origin/x`) and the
@@ -165,7 +165,7 @@ impl RepoView {
         let (muted, border, bg) = (theme.muted, theme.border, theme.background);
         let cell = h_flex()
             .flex_none()
-            .w(px(LABEL_WIDTH))
+            .w(px(self.labels_width(cx)))
             .h_full()
             .pl_2()
             .gap_1();
@@ -334,7 +334,7 @@ impl RepoView {
             .id(id.into())
             .flex_none()
             .when(shrink, |d| d.flex_shrink(1.0).min_w_0())
-            .max_w(px(LABEL_WIDTH - 40.0))
+            .max_w(px(self.labels_width(cx) - 40.0))
             .h(px(20.0))
             .px_1p5()
             .gap_1()

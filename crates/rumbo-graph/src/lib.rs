@@ -2,6 +2,8 @@
 //!
 //! - The base branch (`main`) always runs straight down lane 0 and is blue.
 //! - Other lines take the first free lane and keep it, so lines never wander.
+//! - A branch made on top of another one shows only its own commits: below
+//!   them the line steps to the other branch's lane, one closer to the base.
 //! - Visible branches get colors that do not repeat (while the palette
 //!   lasts), and a branch keeps its color while it exists ([`assign_colors`]).
 //! - By default only local branches are drawn; [`Options::show_all`] adds
@@ -252,10 +254,21 @@ impl Graph {
         for (tip, _, name) in by_tip {
             claim_order.push((tip, intern(name, &mut names)));
         }
+        // The branch each tip belongs to. Commits below a branch's tip are
+        // that branch's, not of the ones made on top of it.
+        let mut tip_of = vec![NONE; n];
+        for &(tip, name) in &claim_order {
+            if visible[tip as usize] && tip_of[tip as usize] == NONE {
+                tip_of[tip as usize] = name;
+            }
+        }
         for &(tip, name) in &claim_order {
             let mut cursor = Some(tip);
             while let Some(c) = cursor {
                 if owner[c as usize] != NONE || !visible[c as usize] {
+                    break;
+                }
+                if tip_of[c as usize] != NONE && tip_of[c as usize] != name {
                     break;
                 }
                 owner[c as usize] = name;
@@ -335,6 +348,21 @@ impl Graph {
 
         let current_id = current.and_then(|c| name_id_of(&names, c));
 
+        // Whether the line from `c` to its first parent `p` passes from one
+        // branch to the one it was made on.
+        let steps = |c: usize, p: usize| {
+            !on_base[c] && !on_base[p] && tip_of[p] != NONE && owner[p] != owner[c]
+        };
+        // How many branches each commit's branch is stacked on, down to the
+        // base (parents come after their children).
+        let mut stacked = vec![0usize; n];
+        for c in (0..n).rev() {
+            if let Some(&p) = parents[c].first() {
+                let p = p as usize;
+                stacked[c] = stacked[p] + usize::from(steps(c, p));
+            }
+        }
+
         // Lanes.
         let mut commit_of: Vec<u32> = Vec::new();
         let mut row_of = vec![NONE; n];
@@ -348,11 +376,17 @@ impl Graph {
         let mut lanes: Vec<u32> = vec![NONE];
         let mut lane_slots: Vec<Slot> = vec![Slot::Base];
         let mut rows = Vec::with_capacity(commit_of.len());
-        let free_lane = |lanes: &mut Vec<u32>| match lanes.iter().skip(1).position(|&l| l == NONE) {
-            Some(i) => i + 1,
+        // The first free lane from `from` on.
+        let free_lane = |lanes: &mut Vec<u32>, from: usize| match lanes
+            .iter()
+            .skip(from)
+            .position(|&l| l == NONE)
+        {
+            Some(i) => i + from,
             None => {
-                lanes.push(NONE);
-                lanes.len() - 1
+                let i = lanes.len().max(from);
+                lanes.resize(i + 1, NONE);
+                i
             }
         };
         let mut before: Vec<u32> = Vec::new();
@@ -371,7 +405,8 @@ impl Graph {
             } else if let Some(&i) = incoming_lanes.iter().find(|&&i| i != 0) {
                 i
             } else {
-                free_lane(&mut lanes)
+                // Room on the left for the branches it was made on.
+                free_lane(&mut lanes, 1 + stacked[ci].min(MAX_LANES / 2))
             };
             let incoming: Vec<(usize, Slot)> = incoming_lanes
                 .iter()
@@ -389,7 +424,8 @@ impl Graph {
                 // The first parent continues straight down the commit's own
                 // lane, even when another line already heads to the same
                 // parent: lines meet at the parent, not before.
-                let own = k == 0 && lanes[lane] == NONE && !(lane == 0 && !parent_on_base);
+                let step = k == 0 && steps(ci, p as usize) && !lanes.contains(&p);
+                let own = k == 0 && !step && lanes[lane] == NONE && !(lane == 0 && !parent_on_base);
                 if !own && let Some(i) = lanes.iter().position(|&h| h == p) {
                     outgoing.push((i, edge));
                     continue;
@@ -398,8 +434,14 @@ impl Graph {
                     lane
                 } else if parent_on_base && lanes[0] == NONE {
                     0
+                } else if step {
+                    // The nearest free lane towards the base, else one after.
+                    match (1..lane).rev().find(|&i| lanes[i] == NONE) {
+                        Some(i) => i,
+                        None => free_lane(&mut lanes, lane + 1),
+                    }
                 } else {
-                    free_lane(&mut lanes)
+                    free_lane(&mut lanes, 1)
                 };
                 lanes[target] = p;
                 if lane_slots.len() < lanes.len() {
@@ -701,6 +743,56 @@ mod tests {
         assert!(g.rows[4].on_base);
         assert!(g.merged.is_empty());
         assert!(g.rows.iter().all(|r| !r.dimmed));
+    }
+
+    #[test]
+    fn stacked_branches_show_their_own_commits_side_by_side() {
+        // main - one - two - three, each made on top of the one before.
+        let r = repo(
+            &[
+                ("t2", &["t1"]),
+                ("t1", &["w1"]),
+                ("w1", &["o1"]),
+                ("o1", &["a"]),
+                ("a", &[]),
+            ],
+            &[
+                ("main", Local, "a"),
+                ("one", Local, "o1"),
+                ("two", Local, "w1"),
+                ("three", Local, "t2"),
+            ],
+            "three",
+        );
+        let g = graph(&r);
+        let [one, two, three] = ["one", "two", "three"].map(|b| g.slot(Some(b)));
+        assert_eq!(lanes(&g), [3, 3, 2, 1, 0]);
+        let slots: Vec<Slot> = g.rows.iter().map(|r| r.slot).collect();
+        assert_eq!(slots, [three, three, two, one, Slot::Base]);
+        // The line steps to the next branch right under the last own commit.
+        assert_eq!(g.rows[1].outgoing, [(2, three)]);
+        assert_eq!(g.rows[2].incoming, [(2, three)]);
+        assert_eq!(g.rows[3].outgoing, [(1, one)]);
+        assert_eq!(g.lanes_used, 4);
+    }
+
+    #[test]
+    fn two_branches_on_the_same_one_meet_at_it() {
+        let r = repo(
+            &[("x", &["d"]), ("y", &["d"]), ("d", &["a"]), ("a", &[])],
+            &[
+                ("main", Local, "a"),
+                ("develop", Local, "d"),
+                ("x", Local, "x"),
+                ("y", Local, "y"),
+            ],
+            "x",
+        );
+        let g = graph(&r);
+        // x steps to develop's lane at once, so y can take the one it left.
+        assert_eq!(lanes(&g), [2, 2, 1, 0]);
+        assert_eq!(g.rows[2].slot, g.slot(Some("develop")));
+        assert_eq!(g.rows[2].incoming.len(), 2);
     }
 
     #[test]
