@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::github::{parse_status_text, str_of};
 use super::{
-    Checks, Filter, Forge, ForgeError, Kind, NewPr, PrDetail, PrState, PullRequest, Review, Runner,
-    ToolStatus, commit, files_of, parse_time,
+    Check, CheckResult, Checks, Filter, Forge, ForgeError, Kind, MergeState, NewPr, PrDetail,
+    PrState, PullRequest, Review, Runner, Talk, TalkKind, ToolStatus, commit, files_of, parse_time,
 };
 
 fn s(v: &[&str]) -> Vec<String> {
@@ -83,6 +83,18 @@ pub(crate) fn commits_args(forge: &Forge, number: u64) -> Vec<String> {
     ])
 }
 
+pub(crate) fn notes_args(forge: &Forge, number: u64) -> Vec<String> {
+    s(&[
+        "api",
+        &format!(
+            "projects/{}/merge_requests/{number}/notes?sort=asc&per_page=100",
+            encode_path(&forge.path)
+        ),
+        "--hostname",
+        &forge.host,
+    ])
+}
+
 pub(crate) fn create_args(forge: &Forge, new: &NewPr) -> Vec<String> {
     let mut args = s(&[
         "mr",
@@ -141,7 +153,8 @@ pub(crate) fn checks_of(v: &Value) -> Checks {
         .unwrap_or_default();
     match status.as_str() {
         "success" => Checks::Passing,
-        "failed" | "canceled" | "canceling" => Checks::Failing,
+        "failed" => Checks::Failing,
+        "canceled" | "canceling" => Checks::Cancelled,
         "running"
         | "pending"
         | "created"
@@ -152,6 +165,66 @@ pub(crate) fn checks_of(v: &Value) -> Checks {
         | "waiting_for_callback" => Checks::Pending,
         _ => Checks::None,
     }
+}
+
+/// The pipeline as the only check.
+pub(crate) fn parse_checks(v: &Value) -> Vec<Check> {
+    let pipeline = ["head_pipeline", "pipeline"]
+        .iter()
+        .filter_map(|k| v.get(*k))
+        .find(|p| p.is_object());
+    let Some(p) = pipeline else {
+        return Vec::new();
+    };
+    let result = match str_of(p, "status").as_str() {
+        "success" => CheckResult::Passed,
+        "failed" => CheckResult::Failed,
+        "canceled" | "canceling" => CheckResult::Cancelled,
+        "skipped" => CheckResult::Skipped,
+        _ => CheckResult::Running,
+    };
+    vec![Check {
+        name: "Pipeline".into(),
+        group: String::new(),
+        result,
+        url: str_of(p, "web_url"),
+        run: None,
+    }]
+}
+
+/// Comments from the API, oldest first, without GitLab's own notes
+/// ("changed the title"), except approvals.
+pub(crate) fn parse_notes(text: &str) -> Vec<Talk> {
+    let value: Value = serde_json::from_str(text.trim()).unwrap_or_default();
+    let notes = value.as_array().into_iter().flatten();
+    notes
+        .filter_map(|n| {
+            let mut body = str_of(n, "body");
+            let position = &n["position"];
+            let kind = if n["system"] == true {
+                if body != "approved this merge request" {
+                    return None;
+                }
+                body.clear();
+                TalkKind::Approved
+            } else if position.is_object() {
+                TalkKind::Line {
+                    path: str_of(position, "new_path"),
+                    line: position["new_line"]
+                        .as_u64()
+                        .or(position["old_line"].as_u64()),
+                }
+            } else {
+                TalkKind::Comment
+            };
+            Some(Talk {
+                author: n.get("author").map(|a| str_of(a, "username"))?,
+                time: time_of(n, "created_at"),
+                body,
+                kind,
+            })
+        })
+        .collect()
 }
 
 /// One merge request from `glab`'s JSON.
@@ -263,10 +336,19 @@ pub(crate) fn view(forge: &Forge, repo: &Path, number: u64) -> Result<PrDetail, 
     let commits = run_ok(forge, repo, &commits_args(forge, number))
         .map(|t| parse_commits(&t))
         .unwrap_or_default();
+    let talk = run_ok(forge, repo, &notes_args(forge, number))
+        .map(|t| parse_notes(&t))
+        .unwrap_or_default();
+    let v: Value = serde_json::from_str(text.trim()).unwrap_or_default();
     let (files, diff_error) = files_of(run_ok(forge, repo, &diff_args(forge, number)));
     Ok(PrDetail {
         pr,
         body,
+        talk,
+        checks: parse_checks(&v),
+        merge: MergeState::of_gitlab(&str_of(&v, "detailed_merge_status")),
+        head_oid: str_of(&v, "sha"),
+        cross: v["source_project_id"] != v["target_project_id"],
         commits,
         files,
         diff_error,
