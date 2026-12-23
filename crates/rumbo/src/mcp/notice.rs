@@ -59,6 +59,12 @@ pub fn open(notice: Value, theme: ThemeChoice, cx: &mut App) {
             cx.update(|cx| cx.quit());
         })
         .detach();
+        // Now and then the window misses it and would stay for good. There is
+        // nothing to lose here.
+        std::thread::spawn(|| {
+            std::thread::sleep(STAYS + Duration::from_secs(3));
+            std::process::exit(0);
+        });
     }
     gpui_kit::open_window(options, cx, move |window, cx| {
         crate::workspace::apply_theme(theme, window, cx);

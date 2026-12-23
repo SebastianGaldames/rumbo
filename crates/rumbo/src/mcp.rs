@@ -11,6 +11,7 @@
 
 pub mod approve;
 pub mod notice;
+mod pulls;
 mod work;
 
 use std::io::{BufRead as _, Read as _, Write as _};
@@ -203,6 +204,7 @@ fn tools() -> Value {
     let list =
         |d: &str| json!({ "type": "array", "items": { "type": "string" }, "description": d });
     let repo = text("Repository folder; default: the current one");
+    let pr_repo = repo.clone();
     let prefix = text("Branch prefix such as fix or feat");
     let card = json!({
         "title": { "type": "string" },
@@ -250,6 +252,29 @@ fn tools() -> Value {
             "description": "Makes a Jira card, with its branch if wanted, without committing.",
             "inputSchema": { "type": "object", "properties": new_card, "required": ["title"] },
         },
+        {
+            "name": "pull_requests",
+            "description": "The open pull requests, a line each; with number, that one's text, comments and checks that did not pass.",
+            "inputSchema": { "type": "object", "properties": {
+                "repo": pr_repo,
+                "number": { "type": "integer" },
+            } },
+            "annotations": { "readOnlyHint": true },
+        },
+        {
+            "name": "change_pull_requests",
+            "description": "Does one thing to one or several pull requests, in the order given. Merging a stack: list them from the bottom up in one call; each is pointed to the right base by itself. The person always approves it first.",
+            "inputSchema": { "type": "object", "properties": {
+                "repo": pr_repo,
+                "numbers": { "type": "array", "items": { "type": "integer" } },
+                "action": { "type": "string", "enum": ["merge", "close", "reopen", "ready", "draft", "comment", "approve", "request_changes", "edit", "retarget", "rerun", "delete_branch"], "description": "rerun: the checks that failed" },
+                "text": text("The comment, review or new description"),
+                "title": text("New title, for edit"),
+                "base": text("New base branch, for retarget"),
+                "method": { "type": "string", "enum": ["merge", "squash", "rebase"] },
+                "delete_branch": { "type": "boolean", "description": "Default true when merging" },
+            }, "required": ["numbers", "action"] },
+        },
     ])
 }
 
@@ -261,6 +286,8 @@ fn call(params: &Value, session: &Session) -> Result<Value, (i64, String)> {
         }
         "submit" => submit(args, session),
         "new_card" => submit(&card_alone(args), session),
+        "pull_requests" => find_repo(args).and_then(|r| pulls::read(&r, args)),
+        "change_pull_requests" => change_prs(args, session),
         name => return Err((-32602, format!("unknown tool: {name}"))),
     };
     let (text, failed) = match result {
@@ -327,6 +354,15 @@ fn submit(args: &Value, session: &Session) -> Result<String, String> {
     }
 }
 
+/// Always asked: no automatic choice covers what is done to a pull request.
+fn change_prs(args: &Value, session: &Session) -> Result<String, String> {
+    let plan = pulls::plan(&find_repo(args)?, args, &Settings::load())?;
+    if !session.ask(&plan.describe())? {
+        return Err("The person did not approve it. Nothing was done. Ask what to change.".into());
+    }
+    plan.run(|| session.lock().cancelled)
+}
+
 /// The repository named, the one the AI works in, or the only one inside
 /// that folder.
 fn find_repo(args: &Value) -> Result<PathBuf, String> {
@@ -365,10 +401,10 @@ mod tests {
     #[test]
     fn tools_stay_short() {
         let tools = tools();
-        assert_eq!(tools.as_array().unwrap().len(), 3);
+        assert_eq!(tools.as_array().unwrap().len(), 5);
         // About 4 characters a token: they are in every conversation.
         assert!(
-            tools.to_string().len() < 3200,
+            tools.to_string().len() < 4800,
             "{}",
             tools.to_string().len()
         );

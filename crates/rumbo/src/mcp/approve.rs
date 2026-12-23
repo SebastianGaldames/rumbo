@@ -219,7 +219,59 @@ impl Approval {
                     .child(Self::quote(text(&r["title"]), text(&r["body"]), cx)),
             );
         }
+        let prs = p["prs"].as_array().into_iter().flatten();
+        out.extend(prs.map(|r| Self::pull_request(r, cx)));
         out
+    }
+
+    /// One thing to do to a pull request.
+    fn pull_request(r: &Value, cx: &App) -> Div {
+        let theme = cx.theme();
+        let (muted_fg, warning) = (theme.muted_foreground, theme.warning);
+        let note = |s: String| div().ml_6().text_xs().text_color(muted_fg).child(s);
+        let (icon, id) = match r["action"].as_str().unwrap_or_default() {
+            "merge" => (Icon::new(icons::MERGE), "ai-pr-merge"),
+            "close" => (Icon::new(IconName::Close), "ai-pr-close"),
+            "reopen" => (Icon::new(icons::PULL_REQUEST), "ai-pr-reopen"),
+            "ready" => (Icon::new(IconName::Check), "ai-pr-ready"),
+            "draft" => (Icon::new(icons::PULL_REQUEST), "ai-pr-to-draft"),
+            "comment" => (Icon::new(icons::PULL_REQUEST), "ai-pr-comment"),
+            "approve" => (Icon::new(IconName::Check), "ai-pr-approve"),
+            "request_changes" => (Icon::new(IconName::TriangleAlert), "ai-pr-changes"),
+            "edit" => (Icon::new(icons::EDIT), "ai-pr-edit"),
+            "retarget" => (Icon::new(icons::PULL_REQUEST), "ai-pr-retarget"),
+            "rerun" => (Icon::new(icons::RELOAD), "ai-pr-rerun"),
+            _ => (Icon::new(IconName::Delete), "ai-pr-clean"),
+        };
+        let args = [
+            ("number", r["number"].as_u64().unwrap_or_default().into()),
+            ("base", text(&r["base"]).into()),
+        ];
+        let how = match r["method"].as_str() {
+            Some("squash") => Some("pr-merge-squash"),
+            Some("rebase") => Some("pr-merge-rebase"),
+            _ => None,
+        };
+        let checks = match r["checks"].as_str() {
+            Some("failing") => Some("pr-merge-checks-failing"),
+            Some("cancelled") => Some("pr-merge-checks-cancelled"),
+            Some("pending") => Some("pr-merge-checks-pending"),
+            _ => None,
+        };
+        let written = text(&r["text"]);
+        let (first, rest) = written.split_once('\n').unwrap_or((&written, ""));
+        Self::step(icon, ta(cx, id, args), cx)
+            .child(note(text(&r["title"])))
+            .children(how.map(|id| note(t(cx, id))))
+            .children(checks.map(|id| note(t(cx, id)).text_color(warning)))
+            .when(!written.is_empty(), |d| {
+                d.child(Self::quote(first.to_string(), rest.trim().to_string(), cx))
+            })
+            .children(
+                r["delete"]
+                    .as_str()
+                    .map(|b| note(ta(cx, "ai-pr-delete", [("branch", b.to_string().into())]))),
+            )
     }
 }
 
