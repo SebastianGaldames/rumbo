@@ -2,8 +2,8 @@
 //!
 //! - The base branch (`main`) always runs straight down lane 0 and is blue.
 //! - Other lines take the first free lane and keep it, so lines never wander.
-//! - A branch made on top of another one shows only its own commits: below
-//!   them the line steps to the other branch's lane, one closer to the base.
+//! - A branch made on top of another one keeps on the same straight line;
+//!   the color tells whose commits they are, and changes at each branch's tip.
 //! - Visible branches get colors that do not repeat (while the palette
 //!   lasts), and a branch keeps its color while it exists ([`assign_colors`]).
 //! - By default only local branches are drawn; [`Options::show_all`] adds
@@ -55,12 +55,15 @@ pub fn branch_of(r: &Ref) -> Option<&str> {
 /// - `existing`: every branch name that still exists; others are forgotten.
 /// - `visible`: branches on screen, most important first. They get distinct
 ///   colors while the palette lasts; after that the least used color repeats.
+/// - `touching`: pairs of branches one right on top of the other. A repeated
+///   color never goes to both: on one line only the color tells them apart.
 ///
 /// The base branch never takes a palette color.
 pub fn assign_colors(
     saved: &BTreeMap<String, usize>,
     existing: &[&str],
     visible: &[&str],
+    touching: &[(&str, &str)],
     base: Option<&str>,
 ) -> BTreeMap<String, usize> {
     let mut out: BTreeMap<String, usize> = saved
@@ -84,8 +87,23 @@ pub fn assign_colors(
             _ => needs.push(name),
         }
     }
+    // Their old colors go first, so they do not count as a neighbor's.
+    for name in &needs {
+        out.remove(*name);
+    }
     for name in needs {
-        let c = (0..PALETTE_LEN).min_by_key(|&c| (taken[c], c)).unwrap_or(0);
+        let beside: Vec<usize> = touching
+            .iter()
+            .filter_map(|&(a, b)| match name {
+                n if n == a => out.get(b),
+                n if n == b => out.get(a),
+                _ => None,
+            })
+            .copied()
+            .collect();
+        let c = (0..PALETTE_LEN)
+            .min_by_key(|&c| (beside.contains(&c), taken[c], c))
+            .unwrap_or(0);
         taken[c] += 1;
         out.insert(name.to_string(), c);
     }
@@ -297,7 +315,23 @@ impl Graph {
             .map(|(_, name)| names[*name as usize].as_str())
             .collect();
         let existing: Vec<&str> = names.iter().map(String::as_str).collect();
-        let colors = assign_colors(&options.colors, &existing, &visible_names, base.as_deref());
+        let mut touching: Vec<(&str, &str)> = Vec::new();
+        for c in (0..n).filter(|&c| visible[c] && owner[c] != NONE) {
+            if let Some(&p) = parents[c].first()
+                && owner[p as usize] != NONE
+                && owner[p as usize] != owner[c]
+            {
+                let name = |c: usize| names[owner[c] as usize].as_str();
+                touching.push((name(c), name(p as usize)));
+            }
+        }
+        let colors = assign_colors(
+            &options.colors,
+            &existing,
+            &visible_names,
+            &touching,
+            base.as_deref(),
+        );
         let slot_of_name: Vec<Slot> = names
             .iter()
             .map(|name| {
@@ -348,21 +382,6 @@ impl Graph {
 
         let current_id = current.and_then(|c| name_id_of(&names, c));
 
-        // Whether the line from `c` to its first parent `p` passes from one
-        // branch to the one it was made on.
-        let steps = |c: usize, p: usize| {
-            !on_base[c] && !on_base[p] && tip_of[p] != NONE && owner[p] != owner[c]
-        };
-        // How many branches each commit's branch is stacked on, down to the
-        // base (parents come after their children).
-        let mut stacked = vec![0usize; n];
-        for c in (0..n).rev() {
-            if let Some(&p) = parents[c].first() {
-                let p = p as usize;
-                stacked[c] = stacked[p] + usize::from(steps(c, p));
-            }
-        }
-
         // Lanes.
         let mut commit_of: Vec<u32> = Vec::new();
         let mut row_of = vec![NONE; n];
@@ -376,17 +395,11 @@ impl Graph {
         let mut lanes: Vec<u32> = vec![NONE];
         let mut lane_slots: Vec<Slot> = vec![Slot::Base];
         let mut rows = Vec::with_capacity(commit_of.len());
-        // The first free lane from `from` on.
-        let free_lane = |lanes: &mut Vec<u32>, from: usize| match lanes
-            .iter()
-            .skip(from)
-            .position(|&l| l == NONE)
-        {
-            Some(i) => i + from,
+        let free_lane = |lanes: &mut Vec<u32>| match lanes.iter().skip(1).position(|&l| l == NONE) {
+            Some(i) => i + 1,
             None => {
-                let i = lanes.len().max(from);
-                lanes.resize(i + 1, NONE);
-                i
+                lanes.push(NONE);
+                lanes.len() - 1
             }
         };
         let mut before: Vec<u32> = Vec::new();
@@ -405,8 +418,7 @@ impl Graph {
             } else if let Some(&i) = incoming_lanes.iter().find(|&&i| i != 0) {
                 i
             } else {
-                // Room on the left for the branches it was made on.
-                free_lane(&mut lanes, 1 + stacked[ci].min(MAX_LANES / 2))
+                free_lane(&mut lanes)
             };
             let incoming: Vec<(usize, Slot)> = incoming_lanes
                 .iter()
@@ -424,8 +436,7 @@ impl Graph {
                 // The first parent continues straight down the commit's own
                 // lane, even when another line already heads to the same
                 // parent: lines meet at the parent, not before.
-                let step = k == 0 && steps(ci, p as usize) && !lanes.contains(&p);
-                let own = k == 0 && !step && lanes[lane] == NONE && !(lane == 0 && !parent_on_base);
+                let own = k == 0 && lanes[lane] == NONE && !(lane == 0 && !parent_on_base);
                 if !own && let Some(i) = lanes.iter().position(|&h| h == p) {
                     outgoing.push((i, edge));
                     continue;
@@ -434,14 +445,8 @@ impl Graph {
                     lane
                 } else if parent_on_base && lanes[0] == NONE {
                     0
-                } else if step {
-                    // The nearest free lane towards the base, else one after.
-                    match (1..lane).rev().find(|&i| lanes[i] == NONE) {
-                        Some(i) => i,
-                        None => free_lane(&mut lanes, lane + 1),
-                    }
                 } else {
-                    free_lane(&mut lanes, 1)
+                    free_lane(&mut lanes)
                 };
                 lanes[target] = p;
                 if lane_slots.len() < lanes.len() {
@@ -746,7 +751,23 @@ mod tests {
     }
 
     #[test]
-    fn stacked_branches_show_their_own_commits_side_by_side() {
+    fn repeated_colors_never_touch() {
+        let names: Vec<String> = (0..12).map(|i| format!("b{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        // Each one made on top of the next; the ninth would repeat color 0.
+        let mut touching: Vec<(&str, &str)> = names.windows(2).map(|w| (w[0], w[1])).collect();
+        touching.push(("b8", "b0"));
+        let mut saved = BTreeMap::new();
+        for _ in 0..3 {
+            saved = assign_colors(&saved, &names, &names, &touching, None);
+            for (a, b) in &touching {
+                assert_ne!(saved[*a], saved[*b], "{a} and {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn stacked_branches_share_a_straight_line_in_their_own_colors() {
         // main - one - two - three, each made on top of the one before.
         let r = repo(
             &[
@@ -766,14 +787,15 @@ mod tests {
         );
         let g = graph(&r);
         let [one, two, three] = ["one", "two", "three"].map(|b| g.slot(Some(b)));
-        assert_eq!(lanes(&g), [3, 3, 2, 1, 0]);
+        assert_eq!(lanes(&g), [1, 1, 1, 1, 0]);
         let slots: Vec<Slot> = g.rows.iter().map(|r| r.slot).collect();
         assert_eq!(slots, [three, three, two, one, Slot::Base]);
-        // The line steps to the next branch right under the last own commit.
-        assert_eq!(g.rows[1].outgoing, [(2, three)]);
-        assert_eq!(g.rows[2].incoming, [(2, three)]);
-        assert_eq!(g.rows[3].outgoing, [(1, one)]);
-        assert_eq!(g.lanes_used, 4);
+        // The line is each branch's color down to the next branch's tip.
+        assert_eq!(g.rows[1].outgoing, [(1, three)]);
+        assert_eq!(g.rows[2].incoming, [(1, three)]);
+        assert_eq!(g.rows[2].outgoing, [(1, two)]);
+        assert_eq!(g.rows[3].incoming, [(1, two)]);
+        assert_eq!(g.lanes_used, 2);
     }
 
     #[test]
@@ -789,8 +811,7 @@ mod tests {
             "x",
         );
         let g = graph(&r);
-        // x steps to develop's lane at once, so y can take the one it left.
-        assert_eq!(lanes(&g), [2, 2, 1, 0]);
+        assert_eq!(lanes(&g), [1, 2, 1, 0]);
         assert_eq!(g.rows[2].slot, g.slot(Some("develop")));
         assert_eq!(g.rows[2].incoming.len(), 2);
     }
@@ -868,6 +889,7 @@ mod tests {
             &saved,
             &["a", "b", "c", "main"],
             &["a", "b", "c", "main"],
+            &[],
             Some("main"),
         );
         assert_eq!(out.get("a"), Some(&3), "a keeps its color");
@@ -878,14 +900,14 @@ mod tests {
         assert_eq!(used.len(), 3);
         // Assigning again with the result changes nothing.
         assert_eq!(
-            assign_colors(&out, &["a", "b", "c"], &["c", "b", "a"], None),
+            assign_colors(&out, &["a", "b", "c"], &["c", "b", "a"], &[], None),
             out
         );
 
         // Past the palette, colors repeat as little as possible.
         let names: Vec<String> = (0..PALETTE_LEN + 2).map(|i| format!("b{i}")).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        let many = assign_colors(&BTreeMap::new(), &refs, &refs, None);
+        let many = assign_colors(&BTreeMap::new(), &refs, &refs, &[], None);
         let mut counts = [0; PALETTE_LEN];
         for c in many.values() {
             counts[*c] += 1;
