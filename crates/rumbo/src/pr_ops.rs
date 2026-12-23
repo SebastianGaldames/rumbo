@@ -47,6 +47,8 @@ pub struct Prs {
     /// Found on the first load; kept until a refresh.
     pub forge: Option<Forge>,
     pub generation: u64,
+    /// The remote's branches changed since the list was read.
+    pub old: bool,
     /// The pull request shown in the right panel.
     pub selected: Option<u64>,
     /// Open this one once the list arrives (just created).
@@ -59,10 +61,24 @@ const CHECKS_EVERY: Duration = Duration::from_secs(60);
 type WithForge = Box<dyn FnOnce(&mut RepoView, Forge, &mut Window, &mut Context<RepoView>)>;
 
 impl RepoView {
-    /// Loads the list the first time the section is shown.
+    /// Loads the list the first time the section is shown, and again when it
+    /// got old while folded.
     pub(super) fn ensure_prs(&mut self, cx: &mut Context<Self>) {
         if matches!(self.prs.status, PrStatus::Idle) {
             self.load_prs(false, cx);
+        } else if std::mem::take(&mut self.prs.old) {
+            self.read_prs(cx);
+        }
+    }
+
+    /// Branches moved on the remote: pull requests were probably opened or
+    /// merged. Read again if the section is open, else when it is opened.
+    pub(super) fn remote_moved(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.prs.status, PrStatus::Ready(_)) {
+            self.prs.old = true;
+            if self.open[Section::PullRequests as usize] {
+                self.ensure_prs(cx);
+            }
         }
     }
 
