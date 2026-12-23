@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{LineDecoration, LineDecorationProvider};
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -61,6 +61,56 @@ pub fn expand_button(id: &'static str, big: bool, focus: FocusHandle, cx: &App) 
         .on_click(move |_, window, cx| {
             window.focus(&focus, cx);
             window.dispatch_action(Box::new(ToggleDiffSize), cx);
+        })
+}
+
+/// Shows the diff large, from a panel that only lists files. `focus` must be
+/// inside the repository view: the action starts from there.
+pub fn open_large(focus: &FocusHandle, window: &mut Window, cx: &mut App) {
+    window.focus(focus, cx);
+    window.dispatch_action(Box::new(ToggleDiffSize), cx);
+}
+
+/// The diff buttons beside the title of a side panel's files, which shows no
+/// diff itself:
+/// choosing "changes only" or "whole file" opens it large that way.
+pub fn panel_tools(
+    whole: bool,
+    focus: &FocusHandle,
+    cx: &App,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Div {
+    let from = focus.clone();
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .child(mode_toggle(
+            "panel-mode",
+            whole,
+            false,
+            cx,
+            move |whole: &bool, window, cx| {
+                on_change(whole, window, cx);
+                open_large(&from, window, cx);
+            },
+        ))
+        .child(expand_button("panel-expand", false, focus.clone(), cx))
+}
+
+/// The pencil of a file's row: opens that file large.
+pub fn file_button(
+    index: usize,
+    cx: &App,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(("open-file", index))
+        .ghost()
+        .xsmall()
+        .icon(Icon::new(icons::EDIT))
+        .tooltip(t(cx, "diff-open-file"))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_click(window, cx)
         })
 }
 

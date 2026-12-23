@@ -6941,7 +6941,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "cargo-packager-updater",
  "gpui-kit",
@@ -6950,12 +6950,13 @@ dependencies = [
  "rumbo-diff",
  "rumbo-graph",
  "rumbo-i18n",
+ "serde_json",
  "winresource",
 ]
 
 [[package]]
 name = "rumbo-config"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -6964,11 +6965,12 @@ dependencies = [
 
 [[package]]
 name = "rumbo-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "dirs 6.0.0",
  "gix",
  "keyring",
+ "markdown",
  "notify",
  "rumbo-diff",
  "serde_json",
@@ -6977,21 +6979,21 @@ dependencies = [
 
 [[package]]
 name = "rumbo-diff"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "similar",
 ]
 
 [[package]]
 name = "rumbo-graph"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "rumbo-core",
 ]
 
 [[package]]
 name = "rumbo-i18n"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",

@@ -4,10 +4,10 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 
+use crate::smooth::SmoothScroll as _;
 use crate::state::{t, ta};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -95,7 +95,7 @@ fn open_notices(window: &mut Window, cx: &mut App) {
                     .relative()
                     .h(height)
                     .child(list)
-                    .vertical_scrollbar(&scroll),
+                    .smooth_scrollbar(&scroll),
             )
     });
 }

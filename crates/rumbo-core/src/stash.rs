@@ -64,6 +64,17 @@ pub fn list(repo: &Path) -> Result<Vec<Stash>, Error> {
         .collect())
 }
 
+/// Where the stash with `id` is in the list now. The list may have changed
+/// since it was read (another program saved a stash), and its old position
+/// would be another one's.
+pub fn index_of(repo: &Path, id: &str) -> Result<usize, Error> {
+    list(repo)?
+        .iter()
+        .find(|s| s.id == id)
+        .map(|s| s.index)
+        .ok_or_else(|| Error::Git("error: that stash is not there any more".into()))
+}
+
 /// Puts the uncommitted changes aside. Returns `false` when there was
 /// nothing to save.
 pub fn save(repo: &Path, message: Option<&str>, include_untracked: bool) -> Result<bool, Error> {
@@ -217,5 +228,20 @@ mod tests {
         crate::merge::abort_operation(&repo.0, &repo.0.join(".git")).unwrap();
         assert_eq!(repo.read("a.txt"), "committed meanwhile\n");
         assert!(crate::sync::conflicted_files(&repo.0).is_empty());
+    }
+
+    #[test]
+    fn a_stash_is_found_after_others_are_saved() {
+        let repo = TempRepo::new("stash-index");
+        repo.write("a.txt", "one\n");
+        repo.commit("first");
+        repo.write("a.txt", "two\n");
+        save(&repo.0, Some("older"), false).unwrap();
+        let older = list(&repo.0).unwrap().remove(0);
+        repo.write("a.txt", "three\n");
+        save(&repo.0, Some("newer"), false).unwrap();
+        assert_eq!(index_of(&repo.0, &older.id).unwrap(), 1);
+        super::drop(&repo.0, 1).unwrap();
+        assert!(index_of(&repo.0, &older.id).is_err());
     }
 }

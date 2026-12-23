@@ -33,6 +33,44 @@ pub struct JiraAccount {
     pub name: String,
 }
 
+/// The Jira a folder uses: a connected account and some of its projects.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JiraLink {
+    /// A project's folder, or a repository opened without one.
+    pub place: PathBuf,
+    pub site: String,
+    pub email: String,
+    /// Keys of its Jira projects (`WEB`), at least one.
+    pub projects: Vec<String>,
+    /// The board last shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<u64>,
+}
+
+/// What the person's AI can ask for, in the order it is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiStep {
+    Card,
+    Branch,
+    Commit,
+    Push,
+    Pr,
+}
+
+impl AiStep {
+    pub const ALL: [Self; 5] = [Self::Card, Self::Branch, Self::Commit, Self::Push, Self::Pr];
+}
+
+/// What the AI may do without asking in one folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiPlace {
+    pub place: PathBuf,
+    pub steps: Vec<AiStep>,
+}
+
 /// A group of repositories that belong together, e.g. `api`, `web` and
 /// `mobile` of one product.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,14 +142,56 @@ pub struct Settings {
     /// `token:LOGIN`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_last: Option<String>,
-    /// The Jira Cloud site connected with an API token, and whose. The
-    /// token lives in the system's credential store.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub jira: Option<JiraAccount>,
+    /// The Jira Cloud sites connected with an API token, and whose. The
+    /// tokens live in the system's credential store.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub jira_accounts: Vec<JiraAccount>,
+    /// The Jira each folder uses.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub jira_links: Vec<JiraLink>,
+    /// What the person's AI may do without asking, in every folder opened
+    /// in Rumbo that has no choice of its own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ai_alone: Vec<AiStep>,
+    /// Folders (as in `jira_links`) with a choice of their own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ai_places: Vec<AiPlace>,
+    /// Before the steps were apart: read into `ai_places`.
+    #[serde(skip_serializing)]
+    ai_auto: Vec<PathBuf>,
+    #[serde(skip_serializing)]
+    ai_auto_online: Vec<PathBuf>,
+    /// The only site older settings had: read into `jira_accounts`.
+    #[serde(skip_serializing)]
+    jira: Option<JiraAccount>,
+    /// The task board shows its cards as a list instead of columns.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub board_list: bool,
     /// How a branch made from a task is named, with `{key}` and `{title}`;
     /// `None` is Rumbo's default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch_format: Option<String>,
+    /// What can go before the name of a branch made from a task (`fix` in
+    /// `fix/PROJ-123`); `None` is Rumbo's list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_prefixes: Option<Vec<String>>,
+    /// The prefix used last, empty for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_prefix: Option<String>,
+    /// Merging a pull request leaves its branch, as chosen last time.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pr_keep_branch: bool,
+    /// Width of the graph's branch column, when dragged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph_labels: Option<u32>,
+    /// Percent of the height the files not staged take in the changes
+    /// panel, when dragged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes_split: Option<u32>,
+    /// The code editor that opens repositories (its command, such as
+    /// `code`); `None` is the first one installed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
     /// The projects and tabs open when Rumbo last closed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<Session>,
@@ -142,11 +222,19 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// A file that cannot be understood is copied to `settings.toml.bak`
+    /// first: the next save writes over it.
     pub fn load_from(path: &Path) -> Self {
-        fs::read_to_string(path)
+        let Ok(bytes) = fs::read(path) else {
+            return Self::default();
+        };
+        let parsed = std::str::from_utf8(&bytes)
             .ok()
-            .and_then(|text| Self::from_toml(&text).ok())
-            .unwrap_or_default()
+            .and_then(|text| Self::from_toml(text).ok());
+        parsed.unwrap_or_else(|| {
+            let _ = fs::write(path.with_extension("toml.bak"), &bytes);
+            Self::default()
+        })
     }
 
     /// Saves to the default location.
@@ -156,15 +244,105 @@ impl Settings {
         self.save_to(&path)
     }
 
+    /// Writes a new file and puts it in place of the old one, so a crash
+    /// half way never leaves the settings cut short.
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        let text = toml::to_string_pretty(self).map_err(io::Error::other)?;
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        fs::write(path, self.to_toml())
+        // The real file when the settings are a link to it.
+        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let new = path.with_extension(format!("toml.{}.tmp", std::process::id()));
+        fs::write(&new, text)?;
+        fs::rename(&new, &path).inspect_err(|_| {
+            let _ = fs::remove_file(&new);
+        })
     }
 
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(text)
+        let mut s: Self = toml::from_str(text)?;
+        if let Some(old) = s.jira.take() {
+            s.add_jira_account(old);
+        }
+        let online = std::mem::take(&mut s.ai_auto_online);
+        for place in std::mem::take(&mut s.ai_auto) {
+            let steps = match online.contains(&place) {
+                true => AiStep::ALL.to_vec(),
+                false => vec![AiStep::Branch, AiStep::Commit],
+            };
+            s.ai_places.push(AiPlace { place, steps });
+        }
+        Ok(s)
+    }
+
+    /// Adds a connected Jira account, or updates it.
+    pub fn add_jira_account(&mut self, account: JiraAccount) {
+        self.jira_accounts
+            .retain(|a| a.site != account.site || a.email != account.email);
+        self.jira_accounts.push(account);
+    }
+
+    /// Takes a Jira account out, and out of the folders that used it.
+    pub fn remove_jira_account(&mut self, site: &str, email: &str) {
+        self.jira_accounts
+            .retain(|a| a.site != site || a.email != email);
+        self.jira_links
+            .retain(|l| l.site != site || l.email != email);
+    }
+
+    pub fn jira_link(&self, place: &Path) -> Option<&JiraLink> {
+        self.jira_links.iter().find(|l| l.place == place)
+    }
+
+    pub fn set_jira_link(&mut self, link: JiraLink) {
+        self.remove_jira_link(&link.place);
+        self.jira_links.push(link);
+    }
+
+    pub fn remove_jira_link(&mut self, place: &Path) {
+        self.jira_links.retain(|l| l.place != place);
+    }
+
+    /// What the AI may do alone in a folder: its own choice, or else the
+    /// one for every folder.
+    pub fn ai_steps(&self, place: &Path) -> &[AiStep] {
+        self.ai_own(place).unwrap_or(&self.ai_alone)
+    }
+
+    /// The folder's own choice, if it has one.
+    pub fn ai_own(&self, place: &Path) -> Option<&[AiStep]> {
+        let own = self.ai_places.iter().find(|p| p.place == place)?;
+        Some(&own.steps)
+    }
+
+    /// Changes a step for every folder (`None`) or for one, which then has
+    /// a choice of its own.
+    pub fn set_ai_step(&mut self, place: Option<&Path>, step: AiStep, on: bool) {
+        let mut steps = match place {
+            Some(p) => self.ai_steps(p).to_vec(),
+            None => self.ai_alone.clone(),
+        };
+        steps.retain(|s| *s != step);
+        if on {
+            steps.push(step);
+        }
+        steps.sort_unstable();
+        match place {
+            Some(p) => {
+                self.follow_ai_alone(p);
+                self.ai_places.push(AiPlace {
+                    place: p.to_path_buf(),
+                    steps,
+                });
+            }
+            None => self.ai_alone = steps,
+        }
+    }
+
+    /// The folder goes back to the choice for every folder.
+    pub fn follow_ai_alone(&mut self, place: &Path) {
+        self.ai_places.retain(|p| p.place != place);
     }
 
     pub fn to_toml(&self) -> String {
@@ -317,20 +495,66 @@ mod tests {
     }
 
     #[test]
-    fn jira_and_branch_format() {
+    fn jira_accounts_links_and_branch_format() {
         let mut s = Settings::default();
         let text = s.to_toml();
         assert!(!text.contains("jira") && !text.contains("branch_format"));
-        s.jira = Some(JiraAccount {
-            site: "https://acme.atlassian.net".into(),
+        let account = |site: &str| JiraAccount {
+            site: format!("https://{site}.atlassian.net"),
             email: "ana@acme.com".into(),
             name: "Ana".into(),
-        });
+        };
+        s.add_jira_account(account("acme"));
+        s.add_jira_account(account("home"));
+        s.add_jira_account(account("home"));
+        assert_eq!(s.jira_accounts.len(), 2);
+        let link = |place: &str, site: &str| JiraLink {
+            place: place.into(),
+            site: account(site).site,
+            email: "ana@acme.com".into(),
+            projects: vec!["WEB".into(), "API".into()],
+            board: None,
+        };
+        s.set_jira_link(link("work", "home"));
+        s.set_jira_link(link("work", "acme"));
+        s.set_jira_link(link("mine", "home"));
         s.branch_format = Some("feature/{key}-{title}".into());
+        s.branch_prefixes = Some(vec!["fix".into()]);
+        let work = Path::new("work");
+        s.set_ai_step(None, AiStep::Commit, true);
+        s.set_ai_step(None, AiStep::Card, true);
+        assert_eq!(s.ai_steps(work), [AiStep::Card, AiStep::Commit]);
+        assert!(s.ai_own(work).is_none());
+        // Its own choice starts from the general one and is apart from then on.
+        s.set_ai_step(Some(work), AiStep::Card, false);
+        s.set_ai_step(None, AiStep::Push, true);
+        assert_eq!(s.ai_steps(work), [AiStep::Commit]);
+        s.set_ai_step(Some(work), AiStep::Commit, false);
+        assert!(s.ai_steps(work).is_empty() && s.ai_own(work).is_some());
+        s.follow_ai_alone(work);
+        assert_eq!(s.ai_steps(work).len(), 3);
+        s.set_ai_step(Some(work), AiStep::Pr, true);
+        s.branch_prefix = Some(String::new());
         let text = s.to_toml();
-        assert!(text.contains("[jira]"));
         assert!(!text.contains("token"));
         assert_eq!(Settings::from_toml(&text).unwrap(), s);
+        assert_eq!(
+            s.jira_link(Path::new("work")).unwrap().site,
+            account("acme").site
+        );
+        s.remove_jira_account(&account("acme").site, "ana@acme.com");
+        assert!(s.jira_link(Path::new("work")).is_none());
+        assert!(s.jira_link(Path::new("mine")).is_some());
+    }
+
+    #[test]
+    fn reads_the_single_jira_of_older_settings() {
+        let old =
+            "[jira]\nsite = \"https://acme.atlassian.net\"\nemail = \"a@b.c\"\nname = \"Ana\"\n";
+        let s = Settings::from_toml(old).unwrap();
+        assert_eq!(s.jira_accounts.len(), 1);
+        assert_eq!(s.jira_accounts[0].name, "Ana");
+        assert!(s.to_toml().contains("[[jira_accounts]]"));
     }
 
     #[test]
@@ -460,5 +684,30 @@ mod tests {
         assert_eq!(Settings::from_toml(&text).unwrap(), s);
         assert!(s.set_colors(repo, BTreeMap::new()));
         assert!(s.branch_colors.is_empty());
+    }
+
+    #[test]
+    fn older_automatic_choices_are_kept() {
+        let s = Settings::from_toml("ai_auto = ['a', 'b']\nai_auto_online = ['b']").unwrap();
+        assert_eq!(s.ai_steps(Path::new("a")), [AiStep::Branch, AiStep::Commit]);
+        assert_eq!(s.ai_steps(Path::new("b")), AiStep::ALL);
+        assert!(s.ai_steps(Path::new("c")).is_empty());
+        assert_eq!(Settings::from_toml(&s.to_toml()).unwrap(), s);
+    }
+
+    #[test]
+    fn a_broken_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("rumbo-config-broken-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.toml");
+        fs::write(&path, "theme = \"dark\"\nrecent_repos = [").unwrap();
+        let settings = Settings::load_from(&path);
+        assert_eq!(settings, Settings::default());
+        settings.save_to(&path).unwrap();
+        settings.save_to(&path).unwrap();
+        let kept = fs::read_to_string(dir.join("settings.toml.bak")).unwrap();
+        assert!(kept.contains("recent_repos = ["));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

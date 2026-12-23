@@ -6,6 +6,7 @@
 //! - [`detect`]: which forge a repository uses (from its remotes) and
 //!   whether its tool is installed and logged in.
 //! - [`list`], [`view`], [`create`], [`checkout`]: the pull request work.
+//! - [`act()`]: comments, reviews, merging and the rest that changes one.
 //!
 //! Nothing here runs unless asked: the views only call it when the person
 //! opens the pull request section or refreshes it.
@@ -14,6 +15,7 @@
 //! read recorded answers from that folder instead of running `gh` or `glab`
 //! (see [`tool`]).
 
+mod act;
 mod diff;
 mod github;
 mod gitlab;
@@ -26,6 +28,10 @@ use std::path::Path;
 
 use crate::Commit;
 
+pub use act::{
+    Action, Cleaned, Local, MergeMethod, MergeOptions, NotDeleted, act, can_delete_branch,
+    can_request_changes, delete_branch, dependents, is_merged, merge_options, rerun_failed,
+};
 pub use diff::{PrFile, split_diff};
 pub use time::parse_time;
 pub use tool::Runner;
@@ -155,6 +161,8 @@ pub enum Checks {
     Pending,
     Passing,
     Failing,
+    /// None failed, but some were stopped before they ended.
+    Cancelled,
 }
 
 /// One pull request (or GitLab merge request) as listed.
@@ -181,12 +189,83 @@ pub struct PullRequest {
     pub url: String,
 }
 
+/// Whether the forge would merge it now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeState {
+    Ready,
+    /// Its changes clash with the base branch.
+    Conflicts,
+    /// A rule of the repository is not met (a review, a check).
+    Blocked,
+    /// The base branch has commits it lacks, and the rules want them.
+    Behind,
+    /// Not known yet.
+    Unknown,
+}
+
+/// How one check ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckResult {
+    Passed,
+    Failed,
+    /// Stopped before it ended: not a fault of the code.
+    Cancelled,
+    Skipped,
+    Running,
+}
+
+/// One check of the latest commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    pub name: String,
+    /// The workflow it belongs to, if any.
+    pub group: String,
+    pub result: CheckResult,
+    pub url: String,
+    /// The GitHub Actions run, to run it again.
+    pub run: Option<u64>,
+}
+
+/// What a comment is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TalkKind {
+    Comment,
+    Approved,
+    ChangesRequested,
+    /// A review that neither approves nor asks for changes.
+    Reviewed,
+    /// About a line of a file.
+    Line {
+        path: String,
+        line: Option<u64>,
+    },
+}
+
+/// A comment or a review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Talk {
+    pub author: String,
+    /// Unix seconds.
+    pub time: u64,
+    /// Markdown; a review may have none.
+    pub body: String,
+    pub kind: TalkKind,
+}
+
 /// A pull request with its description, commits and files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrDetail {
     pub pr: PullRequest,
     /// The description, in Markdown.
     pub body: String,
+    /// Comments and reviews, oldest first.
+    pub talk: Vec<Talk>,
+    pub checks: Vec<Check>,
+    pub merge: MergeState,
+    /// The last commit of its branch.
+    pub head_oid: String,
+    /// Its branch is in another copy of the repository (a fork).
+    pub cross: bool,
     /// Oldest first, as the forge lists them.
     pub commits: Vec<Commit>,
     pub files: Vec<PrFile>,
@@ -240,6 +319,12 @@ pub enum Problem {
     AlreadyExists,
     /// The branch is not on the remote yet.
     NotPushed,
+    /// Nobody can approve their own pull request.
+    OwnPr,
+    /// The forge does not let it be merged as it is.
+    NotMergeable,
+    /// Its branch got new commits since it was read.
+    HeadChanged,
     Unknown,
 }
 
@@ -299,6 +384,23 @@ pub fn explain(text: &str) -> Problem {
         "el sistema no puede encontrar",
     ]) {
         Problem::NotInstalled
+    } else if has(&["your own pull request"]) {
+        Problem::OwnPr
+    } else if has(&[
+        "head branch was modified",
+        "expected head sha",
+        "sha does not match",
+    ]) {
+        Problem::HeadChanged
+    } else if has(&[
+        "not mergeable",
+        "cannot be merged",
+        "merge conflicts",
+        "base branch policy",
+        "is still a draft",
+        "is in draft",
+    ]) {
+        Problem::NotMergeable
     } else if has(&[
         "already exists",
         "another open merge request already exists",

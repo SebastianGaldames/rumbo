@@ -1,24 +1,23 @@
 //! Summary of a project, or of the repositories opened without one: a row
 //! per repository with its plain-language status.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use std::collections::VecDeque;
-
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use rumbo_core::RepoSummary;
+use rumbo_core::forge::RemoteUrl;
 use rumbo_core::sync::FetchOutcome;
 
+use crate::open_in;
+use crate::smooth::SmoothScroll as _;
 use crate::state::{display_path, settings, t, ta};
 use crate::theme::{base_blue, pending};
 
@@ -29,7 +28,7 @@ enum RowState {
 }
 
 /// Width of the column with a row's buttons.
-const ACTIONS_WIDTH: f32 = 64.0;
+const ACTIONS_WIDTH: f32 = 92.0;
 
 /// Repositories fetched at the same time, at most.
 const PARALLEL_FETCHES: usize = 4;
@@ -64,6 +63,11 @@ pub struct SummaryView {
     queue: VecDeque<usize>,
     running: usize,
     scroll: ScrollHandle,
+    /// Where each repository lives on the web.
+    homes: HashMap<PathBuf, RemoteUrl>,
+    /// The pictures of their GitHub owners, by name, once asked for; `None`
+    /// without one.
+    pictures: HashMap<String, Option<PathBuf>>,
 }
 
 impl EventEmitter<SummaryEvent> for SummaryView {}
@@ -78,6 +82,8 @@ impl SummaryView {
             queue: VecDeque::new(),
             running: 0,
             scroll: ScrollHandle::new(),
+            homes: HashMap::new(),
+            pictures: HashMap::new(),
         };
         this.reload(cx);
         this
@@ -142,7 +148,63 @@ impl SummaryView {
         for i in 0..repos.len() {
             self.reload_row(i, cx);
         }
+        self.load_homes(repos, cx);
         cx.notify();
+    }
+
+    /// Finds where the repositories live, then the pictures of the owners
+    /// not seen yet (only when the person is connected to GitHub).
+    fn load_homes(&mut self, repos: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async move {
+            crate::editors::find();
+            repos
+                .into_iter()
+                .filter_map(|r| open_in::home_of(&r).map(|h| (r, h)))
+                .collect::<HashMap<_, _>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let homes = task.await;
+            let Ok((owners, connection)) = this.update(cx, |this, cx| {
+                let owners: HashSet<String> = homes
+                    .values()
+                    .filter_map(open_in::github_owner)
+                    .filter(|o| !this.pictures.contains_key(o))
+                    .collect();
+                for o in &owners {
+                    this.pictures.insert(o.clone(), None);
+                }
+                this.homes = homes;
+                cx.notify();
+                let connection =
+                    (!owners.is_empty()).then(|| crate::github_picker::github_connection(cx));
+                (owners, connection)
+            }) else {
+                return;
+            };
+            let Some(connection) = connection else { return };
+            if connection.await.accounts.is_empty() {
+                return;
+            }
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    owners
+                        .into_iter()
+                        .map(|o| {
+                            let file = rumbo_core::avatars::owner_avatar(&o)
+                                .and_then(|url| rumbo_core::avatars::cached(&url));
+                            (o, file)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.pictures.extend(found);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Reads one row's status again.
@@ -264,18 +326,6 @@ impl Render for SummaryView {
         let root = self
             .project
             .and_then(|p| settings(cx).projects.get(p).and_then(|p| p.root.clone()));
-        let open_terminal = |id: ElementId, dir: PathBuf, tip: String| {
-            Button::new(id)
-                .small()
-                .icon(crate::icons::TERMINAL)
-                .tooltip(tip)
-                .on_click(move |_, window, cx| {
-                    if let Err(e) = crate::terminal::open(&dir) {
-                        let message = ta(cx, "terminal-failed", [("error", e.to_string().into())]);
-                        window.push_notification(Notification::error(message), cx);
-                    }
-                })
-        };
         let col = |w: f32| div().flex_none().w(px(w)).truncate();
         let header = h_flex()
             .px_4()
@@ -305,13 +355,10 @@ impl Render for SummaryView {
                 .justify_end()
                 .gap_0p5()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(open_in::editor(("summary-editor", i), path, cx).ghost())
                 .child(
-                    open_terminal(
-                        ("summary-terminal", i).into(),
-                        path.clone(),
-                        t(cx, "open-terminal-repo"),
-                    )
-                    .ghost(),
+                    open_in::terminal(("summary-terminal", i), path, t(cx, "open-terminal-repo"))
+                        .ghost(),
                 )
                 .when(loose, |d| {
                     d.child(
@@ -339,6 +386,20 @@ impl Render for SummaryView {
                 )),
                 Some(FetchState::Failed(e)) => Some((e.clone(), danger, false)),
             };
+            // Without a page, a folder: the names line up all the same.
+            let home = match self.homes.get(path) {
+                Some(h) => {
+                    let picture = open_in::github_owner(h)
+                        .and_then(|o| self.pictures.get(&o).cloned().flatten());
+                    open_in::home(("summary-home", i), h, picture, cx)
+                }
+                None => h_flex()
+                    .size(px(26.0))
+                    .justify_center()
+                    .child(Icon::new(IconName::Folder).small().text_color(muted_fg))
+                    .into_any_element(),
+            };
+            let home = div().flex_none().mr_3().child(home);
             let row = h_flex()
                 .id(("summary-row", i))
                 .px_4()
@@ -349,6 +410,7 @@ impl Render for SummaryView {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SummaryEvent::Open(open.clone()))))
+                .child(home)
                 .child(
                     v_flex()
                         .flex_1()
@@ -472,12 +534,52 @@ impl Render for SummaryView {
                         h_flex()
                             .flex_none()
                             .gap_2()
-                            .children(root.clone().map(|root| {
-                                open_terminal("summary-terminal-root".into(), root, String::new())
-                                    .outline()
-                                    .label(t(cx, "summary-terminal"))
-                                    .tooltip(t(cx, "open-terminal-folder"))
+                            .children(root.as_ref().map(|root| {
+                                h_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        open_in::editor("summary-editor-root", root, cx)
+                                            .outline()
+                                            .label(t(cx, "summary-editor")),
+                                    )
+                                    .children(open_in::editor_menu(
+                                        "summary-choose-editor",
+                                        root,
+                                        |b| b.small().outline(),
+                                        cx,
+                                    ))
                             }))
+                            .children(root.as_ref().map(|root| {
+                                open_in::terminal(
+                                    "summary-terminal-root",
+                                    root,
+                                    t(cx, "open-terminal-folder"),
+                                )
+                                .outline()
+                                .label(t(cx, "summary-terminal"))
+                            }))
+                            // The folder's Jira board, or choosing its Jira.
+                            .children(
+                                root.as_ref()
+                                    .filter(|_| !settings(cx).jira_accounts.is_empty())
+                                    .map(|root| {
+                                        let linked = settings(cx).jira_link(root).is_some();
+                                        Button::new("summary-board")
+                                            .small()
+                                            .outline()
+                                            .icon(crate::icons::TASKS)
+                                            .label(t(
+                                                cx,
+                                                if linked { "board" } else { "jira-link-choose" },
+                                            ))
+                                            .on_click(|_, window, cx| {
+                                                window.dispatch_action(
+                                                    Box::new(crate::actions::ShowBoard),
+                                                    cx,
+                                                )
+                                            })
+                                    }),
+                            )
                             .child(
                                 Button::new("refresh-summary")
                                     .small()
@@ -547,7 +649,7 @@ impl Render for SummaryView {
                                     .track_scroll(&self.scroll)
                                     .child(v_flex().flex_none().children(rows).children(empty)),
                             )
-                            .vertical_scrollbar(&self.scroll),
+                            .smooth_scrollbar(&self.scroll),
                     ),
             )
     }

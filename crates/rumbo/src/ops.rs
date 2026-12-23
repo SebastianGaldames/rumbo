@@ -9,14 +9,15 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use rumbo_core::Error;
 use rumbo_core::problem::{self, Problem};
+use rumbo_core::tasks::{split_prefix, with_prefix};
 
+use crate::smooth::SmoothScroll as _;
 use crate::state::t;
 
 /// Runs `work` on a background thread, then `done` on the view with its
@@ -182,7 +183,7 @@ impl Render for RawText {
                                         .collect::<Vec<_>>(),
                                 ),
                         )
-                        .vertical_scrollbar(&self.scroll),
+                        .smooth_scrollbar(&self.scroll),
                 )
             })
     }
@@ -377,6 +378,9 @@ pub struct FormValues {
     pub message: String,
 }
 
+/// What a form's link does with the text typed so far.
+pub type Link = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
 type Submit = Rc<dyn Fn(FormValues, &mut Window, &mut App)>;
 
 /// A small form: a name, an optional checkbox and an optional message that
@@ -391,6 +395,8 @@ pub struct NameForm {
     existing: Vec<String>,
     /// Any text (or none) is fine: not a branch or tag name.
     free_text: bool,
+    prefixes: Vec<String>,
+    link: Option<(String, Link)>,
     /// Enter in the field and the dialog's own button can both submit.
     submitted: bool,
     error: Option<String>,
@@ -411,6 +417,12 @@ pub struct FormSpec {
     pub existing: Vec<String>,
     /// Accept any text, even empty (a stash message, for example).
     pub free_text: bool,
+    /// What can go before the name (`fix/`), picked with a button; none
+    /// shows no buttons.
+    pub prefixes: Vec<String>,
+    /// Another way to go on, shown as a link: it closes the form and gets
+    /// what was typed.
+    pub link: Option<(String, Link)>,
 }
 
 impl NameForm {
@@ -431,6 +443,8 @@ impl NameForm {
             message,
             existing,
             free_text,
+            prefixes,
+            link,
         } = spec;
         let form = cx.new(|cx| {
             let name = cx.new(|cx| {
@@ -454,7 +468,10 @@ impl NameForm {
                             window.close_dialog(cx);
                         }
                     }
-                    InputEvent::Change if this.error.take().is_some() => cx.notify(),
+                    InputEvent::Change => {
+                        this.error = None;
+                        cx.notify();
+                    }
                     _ => {}
                 },
             )];
@@ -470,6 +487,8 @@ impl NameForm {
                 message,
                 existing,
                 free_text,
+                prefixes,
+                link,
                 submitted: false,
                 error: None,
                 on_submit: Rc::new(on_submit),
@@ -535,6 +554,30 @@ impl NameForm {
     }
 }
 
+impl NameForm {
+    /// The buttons that put a prefix before the name; the one on is the one
+    /// the name has.
+    fn render_prefixes(&self, cx: &mut Context<Self>) -> Div {
+        let typed = self.name.read(cx).value();
+        let (current, _) = split_prefix(&typed, &self.prefixes);
+        let weak = cx.entity().downgrade();
+        let pick = move |prefix: String, window: &mut Window, cx: &mut App| {
+            weak.update(cx, |this, cx| {
+                let typed = this.name.read(cx).value();
+                let name = with_prefix(typed.trim(), &prefix, &this.prefixes);
+                this.error = None;
+                this.name.update(cx, |s, cx| {
+                    s.set_value(name, window, cx);
+                    s.focus(window, cx);
+                });
+                cx.notify();
+            })
+            .ok();
+        };
+        crate::branch_prefix::picker(&self.prefixes, current, false, pick, cx)
+    }
+}
+
 impl Render for NameForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -545,6 +588,9 @@ impl Render for NameForm {
             .pt_1()
             .when_some(self.context.clone(), |d, c| {
                 d.child(div().text_sm().text_color(muted_fg).child(c))
+            })
+            .when(!self.prefixes.is_empty(), |d| {
+                d.child(self.render_prefixes(cx))
             })
             .child(Input::new(&self.name))
             .when_some(self.error.clone(), |d, e| {
@@ -564,6 +610,22 @@ impl Render for NameForm {
             })
             .when(show_message, |d| {
                 d.when_some(self.message.as_ref(), |d, m| d.child(Textarea::new(m)))
+            })
+            .when_some(self.link.clone(), |d, (label, run)| {
+                d.child(
+                    h_flex().child(
+                        Button::new("form-link")
+                            .link()
+                            .xsmall()
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let typed = this.name.read(cx).value().to_string();
+                                this.submitted = true;
+                                window.close_dialog(cx);
+                                run(typed, window, cx);
+                            })),
+                    ),
+                )
             })
             .child(h_flex())
     }

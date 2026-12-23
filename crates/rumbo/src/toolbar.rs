@@ -1,5 +1,6 @@
-//! The repository's action bar, under the title bar: the current branch and
-//! what is running on the left, fetch, pull, push, "create branch", stash
+//! The repository's action bar, under the title bar: where the
+//! repository lives, open in an editor or a terminal and what is running on
+//! the left, fetch, pull, push, "create branch", stash
 //! and pop centered, and the commit search on the right.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -15,6 +16,7 @@ use rumbo_core::sync::PullMode;
 
 use super::RepoView;
 use crate::actions::{Fetch, NewBranch, PopStash, Pull, Push, SaveStash};
+use crate::open_in;
 use crate::state::{t, ta};
 use crate::theme::base_blue;
 
@@ -28,11 +30,6 @@ impl RepoView {
         let (muted_fg, border, bar) = (theme.muted_foreground, theme.border, theme.background);
         let narrow = window.viewport_size().width < px(NARROW);
         let summary = self.summary();
-        let branch = summary.map(|s| {
-            s.current_branch
-                .clone()
-                .unwrap_or_else(|| t(cx, "detached"))
-        });
         let (unpushed, unpulled) = summary.map_or((None, None), |s| (s.unpushed, s.unpulled));
         let busy = self.busy_status();
         let is_busy = busy.is_some();
@@ -140,18 +137,34 @@ impl RepoView {
         let left = h_flex()
             .flex_1()
             .min_w_0()
-            .gap_3()
+            .gap_2()
             .text_xs()
             .text_color(muted_fg)
-            .when_some(branch, |d, branch| {
-                d.child(
-                    h_flex()
-                        .flex_none()
-                        .gap_1p5()
-                        .child(Icon::new(IconName::Network).xsmall())
-                        .child(div().max_w(px(200.0)).truncate().child(branch)),
-                )
-            })
+            .children(
+                self.home
+                    .as_ref()
+                    .map(|home| open_in::home("repo-home", home, self.owner_picture.clone(), cx)),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .child(open_in::editor("open-editor", &self.path, cx).ghost())
+                            .children(open_in::editor_menu(
+                                "choose-editor",
+                                &self.path,
+                                |b| b.xsmall().ghost(),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        open_in::terminal("open-terminal", &self.path, t(cx, "open-terminal-repo"))
+                            .ghost(),
+                    ),
+            )
+            .children(self.render_branch_task(cx))
             .when_some(busy, |d, (label, progress)| {
                 d.child(
                     h_flex()

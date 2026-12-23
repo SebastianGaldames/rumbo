@@ -120,6 +120,12 @@ impl Palette {
             entry("action-stash", IconName::Inbox, Box::new(SaveStash)),
             entry("action-pop-stash", IconName::Inbox, Box::new(PopStash)),
             entry("action-show-prs", IconName::Eye, Box::new(ShowPullRequests)),
+            entry("action-show-tasks", IconName::Eye, Box::new(ShowTasks)),
+            entry(
+                "action-board",
+                IconName::LayoutDashboard,
+                Box::new(ShowBoard),
+            ),
             entry(
                 "action-create-pr",
                 IconName::Plus,

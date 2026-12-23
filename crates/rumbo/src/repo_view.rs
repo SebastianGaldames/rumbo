@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -19,6 +18,7 @@ use gpui_kit::*;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use rumbo_core::forge::RemoteUrl;
 use rumbo_core::merge::InProgress;
 use rumbo_core::problem::Problem;
 use rumbo_core::rewrite::ResetMode;
@@ -41,17 +41,24 @@ use crate::graph_paint::{self, CommitPaint, ROW_HEIGHT, graph_width};
 use crate::ops::{Choice, FormSpec, NameForm, choose, confirm, notify_ok, show_error, spawn_op};
 use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent};
 use crate::pr_panel::{PrEvent, PrPanel};
+use crate::smooth::SmoothScroll as _;
 use crate::state::{i18n, log_timing, settings, t, ta, update_settings};
 use crate::theme::{author_color, initials, pending, slot_color};
 
 #[path = "branch_col.rs"]
 mod branch_col;
+#[path = "graph_cols.rs"]
+mod graph_cols;
+#[path = "pr_merge.rs"]
+mod pr_merge;
 #[path = "pr_ops.rs"]
 mod pr_ops;
 #[path = "repo_ops.rs"]
 mod repo_ops;
 #[path = "rewrite_ops.rs"]
 mod rewrite_ops;
+#[path = "task_ops.rs"]
+mod task_ops;
 #[path = "toolbar.rs"]
 mod toolbar;
 
@@ -132,6 +139,7 @@ struct Extra {
     remotes: Vec<(String, String)>,
     /// `owner/name` when a remote is on github.com (for authors' pictures).
     github_repo: Option<String>,
+    home: Option<RemoteUrl>,
 }
 
 /// A long git operation running (fetch, pull, push...).
@@ -192,7 +200,20 @@ pub enum Section {
     PullRequests = 2,
     Stash = 3,
     Tags = 4,
+    /// Shown (after the pull requests) only with a Jira account connected.
+    Tasks = 5,
 }
+
+/// Whether the stash and the tags are unfolded, in every repository: they
+/// start folded each time Rumbo opens and stay as the person leaves them
+/// until it closes.
+#[derive(Clone, Copy, Default)]
+struct Unfolded {
+    stash: bool,
+    tags: bool,
+}
+
+impl Global for Unfolded {}
 
 pub struct RepoView {
     pub path: PathBuf,
@@ -203,7 +224,6 @@ pub struct RepoView {
     work: Rc<WorkingChanges>,
     items: Rc<Vec<ListItem>>,
     expanded: HashSet<usize>,
-    show_all: bool,
     /// The left column lists every branch, not only the newest ones.
     all_branches: bool,
     selected: Option<Sel>,
@@ -212,7 +232,8 @@ pub struct RepoView {
     query: String,
     branch_filter: Entity<InputState>,
     filter: String,
-    open: [bool; 5],
+    /// Unfolded sections; the stash and the tags are in [`Unfolded`].
+    open: [bool; 6],
     detail: Entity<DetailPanel>,
     changes_panel: Entity<ChangesPanel>,
     conflicts_panel: Entity<ConflictsPanel>,
@@ -221,6 +242,10 @@ pub struct RepoView {
     pr_panel: Entity<PrPanel>,
     /// The pull request section: list, filter and forge.
     prs: pr_ops::Prs,
+    /// The task section: the person's Jira cards.
+    tasks: task_ops::Tasks,
+    /// Who else wants to know when the card being deleted is gone.
+    after_task_delete: Option<crate::task_delete::Done>,
     right: Right,
     busy: Option<Busy>,
     stashes: Rc<Vec<Stash>>,
@@ -241,6 +266,9 @@ pub struct RepoView {
     palette: Option<Entity<Palette>>,
     _palette_sub: Option<Subscription>,
     resizable: Entity<ResizableState>,
+    /// Width of the branch column while its edge is dragged; else the
+    /// settings have it.
+    labels_drag: Option<f32>,
     left_scroll: ScrollHandle,
     /// Remote names and hosts, for the branch column's tooltips.
     remotes: Rc<Vec<(String, String)>>,
@@ -248,6 +276,11 @@ pub struct RepoView {
     avatars: Rc<HashMap<String, PathBuf>>,
     /// The pictures were already looked for in this tab.
     avatars_asked: bool,
+    /// The repository's page on its forge, from its remotes.
+    home: Option<RemoteUrl>,
+    /// The picture of its owner on GitHub, once downloaded, and whose it is.
+    owner_picture: Option<PathBuf>,
+    owner_asked: Option<String>,
     /// A menu open at a point (after a drop, or a "+N").
     popup: Option<branch_col::Popup>,
     /// Commits whose other branch labels are shown stacked under the
@@ -255,9 +288,11 @@ pub struct RepoView {
     expanded_labels: HashSet<String>,
     watcher: Option<RepoWatcher>,
     generation: u64,
+    /// The repository is being read (see [`Self::reload`]).
+    reading: bool,
+    /// Counts the reads of the uncommitted changes: only the last counts.
+    changes_generation: u64,
     reload_again: bool,
-    /// Commit to select once the graph is rebuilt.
-    select_after: Option<String>,
     placeholder_lang: Option<rumbo_i18n::Lang>,
     timing: Option<Instant>,
     _subscriptions: Vec<Subscription>,
@@ -278,7 +313,7 @@ impl RepoView {
         let conflicts_panel = cx.new(|_| ConflictsPanel::new(path.clone()));
         let compare_panel = cx.new(|cx| ComparePanel::new(path.clone(), cx));
         let history_panel = cx.new(|cx| HistoryPanel::new(path.clone(), cx));
-        let pr_panel = cx.new(|cx| PrPanel::new(path.clone(), cx));
+        let pr_panel = cx.new(|cx| PrPanel::new(path.clone(), window, cx));
         let subscriptions =
             vec![
                 cx.subscribe_in(&search, window, |this, input, event: &InputEvent, _, cx| {
@@ -341,6 +376,12 @@ impl RepoView {
                             this.reveal_commit(&id, cx)
                         }
                         PrEvent::Checkout(n) => this.checkout_pr(*n, window, cx),
+                        PrEvent::Act(action) => this.act_on_pr(action.clone(), window, cx),
+                        PrEvent::Read => this.pr_was_read(cx),
+                        PrEvent::Merge => this.merge_pr(window, cx),
+                        PrEvent::Edit => this.edit_pr(window, cx),
+                        PrEvent::DeleteBranch => this.delete_pr_branch(window, cx),
+                        PrEvent::Rerun(runs) => this.rerun_checks(runs.clone(), window, cx),
                     }
                 }),
                 cx.subscribe(
@@ -362,7 +403,6 @@ impl RepoView {
             work: Rc::new(WorkingChanges::default()),
             items: Rc::new(Vec::new()),
             expanded: HashSet::new(),
-            show_all: false,
             all_branches: false,
             selected: None,
             scroll: UniformListScrollHandle::new(),
@@ -370,7 +410,7 @@ impl RepoView {
             query: String::new(),
             branch_filter,
             filter: String::new(),
-            open: [true, true, false, true, true],
+            open: [true, true, false, false, false, false],
             detail,
             changes_panel,
             conflicts_panel,
@@ -378,6 +418,8 @@ impl RepoView {
             history_panel,
             pr_panel,
             prs: pr_ops::Prs::default(),
+            tasks: task_ops::Tasks::default(),
+            after_task_delete: None,
             right: Right::Detail,
             busy: None,
             stashes: Rc::new(Vec::new()),
@@ -392,16 +434,21 @@ impl RepoView {
             palette: None,
             _palette_sub: None,
             resizable: cx.new(|_| ResizableState::default()),
+            labels_drag: None,
             left_scroll: ScrollHandle::new(),
             remotes: Rc::new(Vec::new()),
             avatars: Rc::new(HashMap::new()),
             avatars_asked: false,
+            home: None,
+            owner_picture: None,
+            owner_asked: None,
             popup: None,
             expanded_labels: HashSet::new(),
             watcher: None,
             generation: 0,
+            reading: false,
+            changes_generation: 0,
             reload_again: false,
-            select_after: None,
             placeholder_lang: None,
             timing: None,
             _subscriptions: subscriptions,
@@ -451,10 +498,12 @@ impl RepoView {
             self.status = Status::Loading;
         }
         self.generation += 1;
+        self.reading = true;
         let generation = self.generation;
         let path = self.path.clone();
         let options = Options {
-            show_all: self.show_all,
+            // Everyone's branches: the ones on a remote show too.
+            show_all: true,
             colors: settings(cx).colors_of(&self.path),
         };
         let started = Instant::now();
@@ -468,14 +517,18 @@ impl RepoView {
                     let snap = rumbo_core::read::load(&path)?;
                     let read = started.elapsed();
                     let graph = Graph::new(&snap, &options);
-                    let github_repo = rumbo_core::forge::git_remotes(&snap.summary.path)
+                    crate::editors::find();
+                    let remotes = rumbo_core::forge::git_remotes(&snap.summary.path);
+                    let github_repo = remotes
                         .iter()
                         .find_map(|r| rumbo_core::avatars::github_repo(&r.url));
+                    let home = crate::open_in::home_of(&snap.summary.path);
                     let extra = Extra {
                         github_repo,
+                        home,
                         stashes: rumbo_core::stash::list(&snap.summary.path).unwrap_or_default(),
                         op: rumbo_core::merge::in_progress(&snap.summary.git_dir),
-                        remotes: rumbo_core::forge::git_remotes(&snap.summary.path)
+                        remotes: remotes
                             .into_iter()
                             .map(|r| {
                                 let host = rumbo_core::forge::parse_remote_url(&r.url)
@@ -492,6 +545,7 @@ impl RepoView {
                 if this.generation != generation {
                     return;
                 }
+                this.reading = false;
                 match result {
                     Ok((snap, graph, extra, read, total)) => {
                         log_timing(&format!(
@@ -507,6 +561,7 @@ impl RepoView {
                         }
                         this.op_state = extra.op;
                         this.remotes = Rc::new(extra.remotes);
+                        this.set_home(extra.home, cx);
                         let snap = Arc::new(snap);
                         if let Some(repo) = extra.github_repo
                             && !this.avatars_asked
@@ -532,6 +587,39 @@ impl RepoView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Keeps where the repository lives, and looks for its owner's picture
+    /// when it is on github.com and the person is connected.
+    fn set_home(&mut self, home: Option<RemoteUrl>, cx: &mut Context<Self>) {
+        let owner = home.as_ref().and_then(crate::open_in::github_owner);
+        self.home = home;
+        if self.owner_asked == owner {
+            return;
+        }
+        self.owner_asked = owner.clone();
+        self.owner_picture = None;
+        let Some(url) = owner.as_deref().and_then(rumbo_core::avatars::owner_avatar) else {
+            return;
+        };
+        let connection = crate::github_picker::github_connection(cx);
+        let task = cx.background_executor().spawn(async move {
+            if connection.await.accounts.is_empty() {
+                return None;
+            }
+            rumbo_core::avatars::cached(&url)
+        });
+        cx.spawn(async move |this, cx| {
+            let file = task.await;
+            this.update(cx, |this, cx| {
+                if this.owner_asked == owner {
+                    this.owner_picture = file;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Looks for the authors' pictures on GitHub, once per tab, in the
@@ -586,7 +674,10 @@ impl RepoView {
     }
 
     fn apply(&mut self, snap: Arc<RepoSnapshot>, graph: Graph, cx: &mut Context<Self>) {
-        let keep = self.select_after.take().or_else(|| self.selected_id());
+        // The same commit again: a panel open over it (a comparison, a
+        // file's history) stays.
+        let (right, open) = (self.right, self.panel_open);
+        let keep = self.selected_id();
         let path = self.path.clone();
         let colors = graph.colors.clone();
         if settings(cx).colors_of(&path) != colors {
@@ -604,6 +695,16 @@ impl RepoView {
         if refs_changed && self.panel_open && self.right == Right::Compare {
             self.compare_panel.update(cx, |p, cx| p.refresh(cx));
         }
+        let on_remote = |s: &RepoSnapshot| {
+            let remote = s.refs.iter().filter(|r| r.kind == RefKind::Remote);
+            remote.cloned().collect::<Vec<Ref>>()
+        };
+        if refs_changed
+            && let Some(l) = &self.loaded
+            && on_remote(&l.snap) != on_remote(&snap)
+        {
+            self.remote_moved(cx);
+        }
         self.changes = Rc::new(snap.changes.clone());
         self.work = Rc::new(snap.work.clone());
         let recent = recent_branches(&snap);
@@ -618,7 +719,13 @@ impl RepoView {
             self.selected = None;
         }
         match keep {
-            Some(id) => self.select_commit_id(&id, false, cx),
+            Some(id) => {
+                self.select_commit_id(&id, false, cx);
+                if right != Right::Detail {
+                    self.right = right;
+                    self.panel_open = open;
+                }
+            }
             None => {
                 if self.selected.is_some() && !matches!(self.selected, Some(Sel::Uncommitted)) {
                     self.selected = None;
@@ -710,12 +817,17 @@ impl RepoView {
     /// Reads only the uncommitted changes again.
     fn refresh_changes(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
+        self.changes_generation += 1;
+        let generation = self.changes_generation;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { rumbo_core::read::working(&path) })
                 .await;
             this.update(cx, |this, cx| {
+                if this.changes_generation != generation {
+                    return;
+                }
                 let Ok(work) = result else {
                     return;
                 };
@@ -733,35 +845,6 @@ impl RepoView {
                     this.selected = None;
                 }
                 this.rebuild_items();
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Lays out the graph again (after showing or hiding branches).
-    fn relayout(&mut self, cx: &mut Context<Self>) {
-        let Some(loaded) = self.loaded.clone() else {
-            return;
-        };
-        let options = Options {
-            show_all: self.show_all,
-            colors: settings(cx).colors_of(&self.path),
-        };
-        let snap = loaded.snap.clone();
-        self.generation += 1;
-        let generation = self.generation;
-        cx.spawn(async move |this, cx| {
-            let graph = cx
-                .background_executor()
-                .spawn(async move { Graph::new(&snap, &options) })
-                .await;
-            this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                this.apply(loaded.snap.clone(), graph, cx);
                 cx.notify();
             })
             .ok();
@@ -930,8 +1013,7 @@ impl RepoView {
         cx.notify();
     }
 
-    /// Selects a commit by id, opening its fold or showing all branches if
-    /// it is hidden.
+    /// Selects a commit by id, opening its fold if it is in one.
     fn select_commit_id(&mut self, id: &str, scroll: bool, cx: &mut Context<Self>) {
         let Some(loaded) = self.loaded.clone() else {
             return;
@@ -947,11 +1029,6 @@ impl RepoView {
                 }
                 self.rebuild_items();
                 self.select(Sel::Commit(index as u32), scroll, cx);
-            }
-            None if !self.show_all => {
-                self.show_all = true;
-                self.select_after = Some(id.to_string());
-                self.relayout(cx);
             }
             None => self.rebuild_items(),
         }
@@ -976,12 +1053,6 @@ impl RepoView {
             self.right = right;
             self.panel_open = open;
         }
-        cx.notify();
-    }
-
-    fn toggle_show_all(&mut self, cx: &mut Context<Self>) {
-        self.show_all = !self.show_all;
-        self.relayout(cx);
         cx.notify();
     }
 
@@ -1060,8 +1131,25 @@ impl RepoView {
         self.reload(cx);
     }
 
+    fn is_open(&self, section: Section, cx: &App) -> bool {
+        let shared = cx.try_global::<Unfolded>().copied().unwrap_or_default();
+        match section {
+            Section::Stash => shared.stash,
+            Section::Tags => shared.tags,
+            section => self.open[section as usize],
+        }
+    }
+
+    fn set_open(&mut self, section: Section, open: bool, cx: &mut App) {
+        match section {
+            Section::Stash => cx.default_global::<Unfolded>().stash = open,
+            Section::Tags => cx.default_global::<Unfolded>().tags = open,
+            section => self.open[section as usize] = open,
+        }
+    }
+
     pub fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
-        self.open[section as usize] = true;
+        self.set_open(section, true, cx);
         match section {
             Section::Changes => {
                 self.open_changes(cx);
@@ -1070,6 +1158,7 @@ impl RepoView {
             }
             Section::Branches => self.branch_filter.update(cx, |s, cx| s.focus(window, cx)),
             Section::PullRequests => self.show_prs(cx),
+            Section::Tasks => self.ensure_tasks(cx),
             _ => {}
         }
         cx.notify();
@@ -1160,57 +1249,98 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.branch_form(start, String::new(), None, window, cx);
+    }
+
+    /// [`Self::new_branch`] with a name already written; `then` runs once
+    /// the branch is made.
+    fn branch_form(
+        &mut self,
+        start: Option<(String, String)>,
+        value: String,
+        then: Option<repo_ops::AfterPush>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let from = match &start {
             Some((_, label)) => label.clone(),
             None => self.current_branch().unwrap_or_else(|| t(cx, "detached")),
         };
+        // The prefixes are set up with Jira: folders without it have none.
+        let prefixes = match self.jira(cx) {
+            Some(_) => crate::branch_prefix::list(cx),
+            None => Vec::new(),
+        };
+        let from_card = then.is_some();
         let spec = FormSpec {
             title: t(cx, "branch-new-title"),
             ok_label: t(cx, "branch-create"),
             context: Some(ta(cx, "branch-new-from", [("from", from.into())])),
             placeholder: t(cx, "branch-name"),
-            value: String::new(),
+            value,
             check: Some((t(cx, "branch-switch-after"), true)),
             message: None,
             existing: self.names_of(RefKind::Local),
             free_text: false,
+            prefixes: prefixes.clone(),
+            // A branch made from a card has its card already.
+            link: match &then {
+                None => self.task_link(start.as_ref().map(|(s, _)| s.clone()), cx),
+                Some(_) => None,
+            },
         };
         let this = cx.entity().downgrade();
         let start = start.map(|(s, _)| s);
+        // The form submits once; its callback is `Fn`.
+        let then = std::cell::RefCell::new(then);
         NameForm::open(spec, window, cx, move |values, window, cx| {
             let start = start.clone();
+            let then = then.borrow_mut().take();
+            if from_card && !prefixes.is_empty() {
+                let (prefix, _) = rumbo_core::tasks::split_prefix(&values.name, &prefixes);
+                crate::branch_prefix::remember(prefix, cx);
+            }
             this.update(cx, |this, cx| {
-                let repo = this.path.clone();
-                let name = values.name.clone();
-                let switch = values.checked;
-                spawn_op(
-                    window,
-                    cx,
-                    move || {
-                        rumbo_core::write::create_branch(&repo, &name, start.as_deref(), switch)
-                    },
-                    move |this, result, window, cx| {
-                        match result {
-                            Ok(()) => {
-                                let id = if switch {
-                                    "branch-switched"
-                                } else {
-                                    "branch-created"
-                                };
-                                notify_ok(
-                                    window,
-                                    ta(cx, id, [("name", values.name.clone().into())]),
-                                    cx,
-                                );
-                            }
-                            Err(e) => show_error(window, t(cx, "error-title-branch"), &e, cx),
-                        }
-                        this.reload(cx);
-                    },
-                );
+                this.create_branch(values.name, start, values.checked, then, window, cx)
             })
             .ok();
         });
+    }
+
+    /// Creates a branch at `start` (`None` is the current commit), then
+    /// runs `then` if it worked.
+    fn create_branch(
+        &mut self,
+        name: String,
+        start: Option<String>,
+        switch: bool,
+        then: Option<repo_ops::AfterPush>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (repo, new) = (self.path.clone(), name.clone());
+        spawn_op(
+            window,
+            cx,
+            move || rumbo_core::write::create_branch(&repo, &new, start.as_deref(), switch),
+            move |this, result, window, cx| {
+                match result {
+                    Ok(()) => {
+                        let id = if switch {
+                            "branch-switched"
+                        } else {
+                            "branch-created"
+                        };
+                        notify_ok(window, ta(cx, id, [("name", name.into())]), cx);
+                        if let Some(then) = then {
+                            then(this, window, cx);
+                        }
+                    }
+                    Err(e) => show_error(window, t(cx, "error-title-branch"), &e, cx),
+                }
+                this.reload(cx);
+            },
+        );
     }
 
     /// Switches to a branch (a remote one gets a local branch).
@@ -1260,7 +1390,10 @@ impl RepoView {
             ta(
                 cx,
                 "switch-changes-body",
-                [("count", self.changes.len().into())],
+                [
+                    ("count", self.changes.len().into()),
+                    ("name", name.clone().into()),
+                ],
             ),
             choices,
             cx,
@@ -1340,6 +1473,8 @@ impl RepoView {
                 .filter(|n| *n != old)
                 .collect(),
             free_text: false,
+            prefixes: Vec::new(),
+            link: None,
         };
         let this = cx.entity().downgrade();
         NameForm::open(spec, window, cx, move |values, window, cx| {
@@ -1374,26 +1509,90 @@ impl RepoView {
     fn delete_branch(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let title = ta(cx, "branch-delete-title", [("name", name.clone().into())]);
+        let mut body = t(cx, "branch-delete-body");
+        if let Some(leaving) = self.leaving_text(&name, cx) {
+            body = format!("{body} {leaving}");
+        }
+        // A card's branch: only the branch, or the card with it.
+        if let Some(key) = self.task_of(&name, cx) {
+            let choice = |with_card: bool, label: &str| {
+                let (this, name, key) = (this.clone(), name.clone(), key.clone());
+                Choice::new(t(cx, label), !with_card, move |window, cx| {
+                    let (name, card) = (name.clone(), with_card.then(|| key.clone()));
+                    this.update(cx, |this, cx| this.remove_branch(name, card, window, cx))
+                        .ok();
+                })
+            };
+            let choices = vec![
+                choice(true, "branch-delete-with-task"),
+                choice(false, "branch-delete-only"),
+            ];
+            let about = ta(cx, "branch-delete-task", [("key", key.clone().into())]);
+            return choose(window, title, format!("{body} {about}"), choices, cx);
+        }
         confirm(
             window,
             title,
-            t(cx, "branch-delete-body"),
+            body,
             t(cx, "delete"),
             true,
             cx,
             move |window, cx| {
                 let name = name.clone();
-                this.update(cx, |this, cx| {
-                    this.run_delete_branch(name, false, window, cx)
-                })
-                .ok();
+                this.update(cx, |this, cx| this.remove_branch(name, None, window, cx))
+                    .ok();
             },
         );
+    }
+
+    /// The branch to go to before deleting `name`, when it is the current
+    /// one.
+    fn leave_to(&self, name: &str) -> Option<String> {
+        if self.current_branch().as_deref() != Some(name) {
+            return None;
+        }
+        self.summary()
+            .and_then(|s| s.base_branch.clone())
+            .filter(|b| b != name && self.names_of(RefKind::Local).contains(b))
+    }
+
+    fn leaving_text(&self, name: &str, cx: &App) -> Option<String> {
+        let base = self.leave_to(name)?;
+        Some(ta(cx, "branch-delete-leaving", [("base", base.into())]))
+    }
+
+    /// Whether `name` can be deleted: not the current branch, or there is
+    /// a base branch to go to first.
+    fn can_delete_branch(&self, name: &str) -> bool {
+        self.current_branch().as_deref() != Some(name) || self.leave_to(name).is_some()
+    }
+
+    /// Deletes a branch the person agreed to delete, leaving it first when
+    /// it is the current one, and then its card when `card` is its key.
+    fn remove_branch(
+        &mut self,
+        name: String,
+        card: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.leave_to(&name) {
+            Some(base) => self.switch_then(
+                base,
+                Some(Box::new(move |this, window, cx| {
+                    this.run_delete_branch(name, card, false, window, cx)
+                })),
+                window,
+                cx,
+            ),
+            None => self.run_delete_branch(name, card, false, window, cx),
+        }
     }
 
     fn run_delete_branch(
         &mut self,
         name: String,
+        card: Option<String>,
         force: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1406,11 +1605,17 @@ impl RepoView {
             move || rumbo_core::write::delete_branch(&repo, &target, force),
             move |this, result, window, cx| {
                 match result {
-                    Ok(()) => notify_ok(
-                        window,
-                        ta(cx, "branch-deleted", [("name", name.into())]),
-                        cx,
-                    ),
+                    Ok(()) => {
+                        notify_ok(
+                            window,
+                            ta(cx, "branch-deleted", [("name", name.into())]),
+                            cx,
+                        );
+                        // The card goes only once the branch is gone.
+                        if let Some(key) = card {
+                            this.run_delete_task(key, window, cx);
+                        }
+                    }
                     Err(e) if rumbo_core::problem::of(&e) == Problem::NotMerged && !force => {
                         // Losing commits needs a second, explicit yes.
                         let weak = cx.entity().downgrade();
@@ -1427,9 +1632,9 @@ impl RepoView {
                             true,
                             cx,
                             move |window, cx| {
-                                let name = name.clone();
+                                let (name, card) = (name.clone(), card.clone());
                                 weak.update(cx, |this, cx| {
-                                    this.run_delete_branch(name, true, window, cx)
+                                    this.run_delete_branch(name, card, true, window, cx)
                                 })
                                 .ok();
                             },
@@ -1457,6 +1662,8 @@ impl RepoView {
             message: Some(t(cx, "tag-message")),
             existing: self.names_of(RefKind::Tag),
             free_text: false,
+            prefixes: Vec::new(),
+            link: None,
         };
         let this = cx.entity().downgrade();
         NameForm::open(spec, window, cx, move |values, window, cx| {
@@ -1550,6 +1757,9 @@ impl RepoView {
             }
         };
         let is_current = r.kind == RefKind::Local && current.as_deref() == Some(r.name.as_str());
+        let can_delete = weak
+            .read_with(cx, |this, _| this.can_delete_branch(&r.name))
+            .unwrap_or(false);
         let from = |this: &mut Self, r: Ref, w: &mut Window, cx: &mut Context<Self>| {
             this.new_branch(Some((r.name.clone(), r.name.clone())), w, cx)
         };
@@ -1600,7 +1810,7 @@ impl RepoView {
                 )
                 .item(
                     item("branch-delete")
-                        .disabled(is_current)
+                        .disabled(!can_delete)
                         .on_click(on(|this, r, w, cx| this.delete_branch(r.name, w, cx))),
                 ),
             RefKind::Remote => menu
@@ -1881,7 +2091,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let open = self.open[section as usize];
+        let open = self.is_open(section, cx);
         let (muted_fg, hover, muted) = (theme.muted_foreground, theme.list_hover, theme.muted);
         let header = h_flex().id(("section", section as usize));
         let header = if section == Section::PullRequests {
@@ -1897,13 +2107,16 @@ impl RepoView {
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.open[section as usize] = !this.open[section as usize];
+                this.set_open(section, !open, cx);
                 if section == Section::Changes {
                     this.open[0] = true;
                     this.open_changes(cx);
                 }
                 if section == Section::PullRequests && this.open[section as usize] {
                     this.ensure_prs(cx);
+                }
+                if section == Section::Tasks && this.open[section as usize] {
+                    this.ensure_tasks(cx);
                 }
                 cx.notify();
             }))
@@ -1950,6 +2163,9 @@ impl RepoView {
             })
             .when(section == Section::PullRequests, |d| {
                 d.children(self.pr_header_buttons(cx))
+            })
+            .when(section == Section::Tasks, |d| {
+                d.children(self.task_header_buttons(cx))
             })
             .when(section == Section::Branches && self.loaded.is_some(), |d| {
                 d.child(
@@ -2326,12 +2542,7 @@ impl RepoView {
                             .hover(|s| s.bg(cx.theme().list_hover))
                             .child(label)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                // Remote branches and tags show in the graph
-                                // along with the whole list.
                                 this.all_branches = !this.all_branches;
-                                if this.show_all != this.all_branches {
-                                    this.toggle_show_all(cx);
-                                }
                                 cx.notify();
                             })),
                     );
@@ -2354,7 +2565,7 @@ impl RepoView {
 
         // Pull requests (only fetched once the section is opened).
         let pr_count = match &self.prs.status {
-            pr_ops::PrStatus::Ready(list) => Some(list.len()),
+            pr_ops::PrStatus::Ready(list) if !self.prs.old => Some(list.len()),
             _ => None,
         };
         col = col.child(self.section_header(
@@ -2367,6 +2578,19 @@ impl RepoView {
             col = col.children(self.render_prs(cx));
         }
 
+        // Tasks (only fetched once the section is opened).
+        if !settings(cx).jira_accounts.is_empty() {
+            col = col.child(self.section_header(
+                Section::Tasks,
+                t(cx, "section-tasks"),
+                self.tasks.count(),
+                cx,
+            ));
+            if self.open[Section::Tasks as usize] {
+                col = col.children(self.render_tasks(cx));
+            }
+        }
+
         // Stash.
         let stashes = self.stashes.clone();
         col = col.child(self.section_header(
@@ -2375,7 +2599,7 @@ impl RepoView {
             Some(stashes.len()),
             cx,
         ));
-        if self.open[Section::Stash as usize] {
+        if self.is_open(Section::Stash, cx) {
             if stashes.is_empty() {
                 col = col.child(
                     div()
@@ -2399,7 +2623,7 @@ impl RepoView {
             Some(refs.iter().filter(|r| r.kind == RefKind::Tag).count()),
             cx,
         ));
-        if self.open[Section::Tags as usize] {
+        if self.is_open(Section::Tags, cx) {
             if tags.is_empty() {
                 col = col.child(
                     div()
@@ -2431,7 +2655,7 @@ impl RepoView {
                     .px_1()
                     .child(col),
             )
-            .vertical_scrollbar(&self.left_scroll)
+            .smooth_scrollbar(&self.left_scroll)
     }
 
     fn render_rows(
@@ -2458,6 +2682,7 @@ impl RepoView {
         let graph = &loaded.graph;
         let snap = &loaded.snap;
         let width = graph_width(graph.lanes_used);
+        let labels = self.labels_width(cx);
         let current = snap.summary.current_branch.clone();
         let head = snap.summary.head.clone();
         let current_branch = snap.summary.current_branch.clone();
@@ -2525,60 +2750,62 @@ impl RepoView {
                             .map_or(0, |r| graph.rows[r].lane);
                         let color = pending(dark);
                         let stashed = self.stashes.len();
-                        row.child(graph_lead(graph_paint::wip_cell(lane, color, width, bg)))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(color)
-                                    .child(ta(
-                                        cx,
-                                        "uncommitted",
-                                        [("count", self.changes.len().into())],
-                                    )),
-                            )
-                            .when(stashed > 0, |d| {
-                                let tip = ta(cx, "stash-waiting", [("count", stashed.into())]);
-                                d.child(
-                                    h_flex()
-                                        .id("wip-stash")
-                                        .flex_none()
-                                        .gap_1()
-                                        .px_1p5()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(border)
-                                        .text_xs()
-                                        .text_color(muted_fg)
-                                        .child(Icon::new(crate::icons::STASH).xsmall())
-                                        .child(stashed.to_string())
-                                        .tooltip(move |window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                                .build(window, cx)
-                                        }),
-                                )
-                            })
-                            .into_any_element()
-                    }
-                    ListItem::Fold(range) => {
-                        let first = &graph.rows[range.start];
-                        row.child(graph_lead(graph_paint::fold_cell(first, width, dark)))
-                            .child(
+                        row.child(graph_lead(
+                            labels,
+                            graph_paint::wip_cell(lane, color, width, bg),
+                        ))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(color)
+                                .child(ta(
+                                    cx,
+                                    "uncommitted",
+                                    [("count", self.changes.len().into())],
+                                )),
+                        )
+                        .when(stashed > 0, |d| {
+                            let tip = ta(cx, "stash-waiting", [("count", stashed.into())]);
+                            d.child(
                                 h_flex()
+                                    .id("wip-stash")
+                                    .flex_none()
                                     .gap_1()
-                                    .px_2()
+                                    .px_1p5()
                                     .rounded_md()
                                     .border_1()
                                     .border_color(border)
                                     .text_xs()
                                     .text_color(muted_fg)
-                                    .child(Icon::new(IconName::ChevronsUpDown).xsmall())
-                                    .child(ta(
-                                        cx,
-                                        "folded-commits",
-                                        [("count", range.len().into())],
-                                    )),
+                                    .child(Icon::new(crate::icons::STASH).xsmall())
+                                    .child(stashed.to_string())
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                            .build(window, cx)
+                                    }),
                             )
-                            .into_any_element()
+                        })
+                        .into_any_element()
+                    }
+                    ListItem::Fold(range) => {
+                        let first = &graph.rows[range.start];
+                        row.child(graph_lead(
+                            labels,
+                            graph_paint::fold_cell(first, width, dark),
+                        ))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .px_2()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(border)
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(Icon::new(IconName::ChevronsUpDown).xsmall())
+                                .child(ta(cx, "folded-commits", [("count", range.len().into())])),
+                        )
+                        .into_any_element()
                     }
                     ListItem::Row(_) | ListItem::Match(_) => {
                         let (c, graph_row) = match item {
@@ -2725,6 +2952,7 @@ impl RepoView {
     }
 
     fn render_center(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.keep_labels_width(cx);
         let theme = cx.theme();
         let dark = theme.is_dark();
         let (bg, muted_fg, muted, border, danger) = (
@@ -2827,7 +3055,9 @@ impl RepoView {
                 .flex_1()
                 .min_h_0()
                 .child(list)
-                .vertical_scrollbar(&self.scroll),
+                .when(count > 0, |d| d.child(self.labels_edge(cx)))
+                .smooth_scrollbar(&self.scroll)
+                .on_drag_move(cx.listener(Self::drag_labels_edge)),
         )
     }
 }
@@ -2845,17 +3075,17 @@ struct CommitMenu {
     marked: Vec<String>,
 }
 
-fn empty_labels() -> Div {
-    div().flex_none().w(px(branch_col::LABEL_WIDTH))
+fn empty_labels(width: f32) -> Div {
+    div().flex_none().w(px(width))
 }
 
 /// An empty branch column and `cell` right after it, with no gap, so the
 /// cell's lanes line up with the commit rows' lanes.
-fn graph_lead(cell: impl IntoElement) -> Div {
+fn graph_lead(labels: f32, cell: impl IntoElement) -> Div {
     h_flex()
         .flex_none()
         .h_full()
-        .child(empty_labels())
+        .child(empty_labels(labels))
         .child(cell)
 }
 
@@ -2921,6 +3151,9 @@ impl Render for RepoView {
             .on_action(cx.listener(|this, _: &CreatePullRequest, w, cx| this.create_pr(w, cx)))
             .on_action(
                 cx.listener(|this, _: &ShowStash, w, cx| this.show_section(Section::Stash, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowTasks, w, cx| this.show_section(Section::Tasks, w, cx)),
             )
             .on_action(cx.listener(Self::on_stage_all))
             .on_action(cx.listener(Self::on_commit))

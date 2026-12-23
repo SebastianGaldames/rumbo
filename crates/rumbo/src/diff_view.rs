@@ -3,7 +3,6 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -13,6 +12,7 @@ use rumbo_diff::Row as DiffRow;
 
 use crate::detail::{DIFF_ROW, diff_line};
 use crate::diff_tools::{expand_button, full_rows, mode_toggle};
+use crate::smooth::SmoothScroll as _;
 use crate::state::{t, ta};
 use crate::theme::change_color;
 
@@ -64,6 +64,16 @@ impl DiffView {
     /// Whether the diff is shown large (only changes the button).
     pub fn set_big(&mut self, big: bool, cx: &mut Context<Self>) {
         self.big = big;
+        cx.notify();
+    }
+
+    pub fn whole(&self) -> bool {
+        self.whole
+    }
+
+    pub fn set_whole(&mut self, whole: bool, cx: &mut Context<Self>) {
+        self.whole = whole;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -177,11 +187,7 @@ impl Render for DiffView {
                     self.whole,
                     self.big,
                     cx,
-                    cx.listener(|this, whole: &bool, _, cx| {
-                        this.whole = *whole;
-                        this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                        cx.notify();
-                    }),
+                    cx.listener(|this, whole: &bool, _, cx| this.set_whole(*whole, cx)),
                 ))
             })
             .child(expand_button(
@@ -236,7 +242,7 @@ impl Render for DiffView {
                     .flex_1()
                     .min_h_0()
                     .child(list)
-                    .vertical_scrollbar(&scroll)
+                    .smooth_scrollbar(&scroll)
                     .into_any_element()
             }
         };

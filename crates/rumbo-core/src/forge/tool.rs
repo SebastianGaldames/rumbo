@@ -28,6 +28,12 @@
 //! switches to the pull request's branch with the real `git` (creating it
 //! from the current commit when it does not exist), so local safety checks
 //! still apply. Nothing touches the network.
+//!
+//! What changes a pull request (comment, review, merge, close, edit...) is
+//! appended to `actions.log` and, on GitHub, written into `pr-view-N.json`
+//! and the lists, so it shows when read again; it fails with the text of
+//! `action-error.txt` when that file exists. `pr-comments-N.json` has the
+//! comments on lines and `repo-view.json` the ways to merge allowed.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -141,6 +147,98 @@ fn fail(stderr: &str) -> Output {
 fn flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     let i = args.iter().position(|a| a == flag)?;
     args.get(i + 1).map(String::as_str)
+}
+
+/// What changes a pull request.
+const ACTIONS: [&str; 10] = [
+    "comment", "note", "review", "approve", "merge", "close", "reopen", "ready", "edit", "update",
+];
+
+fn log_action(base: &Path, args: &[String]) -> Result<(), String> {
+    let log = base.join("actions.log");
+    let before = std::fs::read_to_string(&log).unwrap_or_default();
+    let line = serde_json::to_string(args).unwrap_or_default();
+    std::fs::write(&log, format!("{before}{line}\n")).map_err(|e| e.to_string())
+}
+
+/// Writes what an action does into the recorded answers.
+fn change(base: &Path, verb: &str, number: &str, args: &[String]) -> Result<(), String> {
+    use serde_json::{Value, json};
+    let has = |name: &str| args.iter().any(|a| a == name);
+    let text = |name: &str| flag(args, name).unwrap_or_default().to_string();
+    let load = |name: &str| -> Option<Value> {
+        serde_json::from_str(&std::fs::read_to_string(base.join(name)).ok()?).ok()
+    };
+    let login = load("auth.json")
+        .and_then(|v| {
+            super::github::parse_status_json(&v.to_string())?
+                .first()?
+                .login
+                .clone()
+        })
+        .unwrap_or_default();
+    let now = "2026-12-20T12:00:00Z";
+    let apply = |pr: &mut Value| {
+        let mut push = |list: &str, item: Value| match pr[list].as_array_mut() {
+            Some(l) => l.push(item),
+            None => pr[list] = json!([item]),
+        };
+        match verb {
+            "comment" => push(
+                "comments",
+                json!({ "author": { "login": login }, "body": text("--body"), "createdAt": now }),
+            ),
+            "review" => {
+                let state = match has("--approve") {
+                    true => "APPROVED",
+                    false => "CHANGES_REQUESTED",
+                };
+                let review = json!({ "author": { "login": login }, "body": text("--body"),
+                    "state": state, "submittedAt": now });
+                push("reviews", review.clone());
+                push("latestReviews", review);
+                pr["reviewDecision"] = json!(state);
+            }
+            "merge" => pr["state"] = json!("MERGED"),
+            "close" => pr["state"] = json!("CLOSED"),
+            "reopen" => pr["state"] = json!("OPEN"),
+            "ready" => pr["isDraft"] = json!(has("--undo")),
+            "edit" => {
+                for (name, key) in [
+                    ("--title", "title"),
+                    ("--body", "body"),
+                    ("--base", "baseRefName"),
+                ] {
+                    if has(name) {
+                        pr[key] = json!(text(name));
+                    }
+                }
+            }
+            _ => {}
+        }
+    };
+    let save = |name: &str, v: &Value| {
+        std::fs::write(base.join(name), v.to_string()).map_err(|e| e.to_string())
+    };
+    let view = format!("pr-view-{number}.json");
+    if let Some(mut pr) = load(&view) {
+        apply(&mut pr);
+        save(&view, &pr)?;
+    }
+    for name in ["pr-list.json", "pr-list-mine.json"] {
+        let Some(Value::Array(mut list)) = load(name) else {
+            continue;
+        };
+        for pr in list
+            .iter_mut()
+            .filter(|p| p["number"].as_u64() == number.parse().ok())
+        {
+            apply(pr);
+        }
+        list.retain(|p| p["state"] == "OPEN");
+        save(name, &Value::Array(list))?;
+    }
+    Ok(())
 }
 
 /// The token the fake hands out for a login (`gh auth token --user`).
@@ -303,6 +401,19 @@ fn fake(
             let name = path.split('?').next().unwrap_or_default().replace('/', "-");
             ok(read(&format!("api-{name}.json")).unwrap_or_else(|| "[]".into()))
         }
+        ["api", path, ..] if kind == Kind::GitHub => {
+            let n = path.split('/').rev().nth(1).unwrap_or_default();
+            ok(read(&format!("pr-comments-{n}.json")).unwrap_or_else(|| "[]".into()))
+        }
+        ["api", path, ..] if path.contains("/notes") => {
+            let n = path.split('/').rev().nth(1).unwrap_or_default();
+            ok(read(&format!("mr-notes-{n}.json")).unwrap_or_else(|| "[]".into()))
+        }
+        ["repo", "view", ..] => ok(read("repo-view.json").unwrap_or_else(|| "{}".into())),
+        ["run", "rerun", ..] => {
+            log_action(&base, args)?;
+            ok(String::new())
+        }
         ["api", path, ..] => {
             let n = path.split('/').rev().nth(1).unwrap_or_default().to_string();
             ok(read(&format!("mr-commits-{n}.json")).unwrap_or_else(|| "[]".into()))
@@ -368,6 +479,16 @@ fn fake(
                     Err(e) => fail(&e.to_string()),
                 }
             }
+        }
+        [i, verb, ..] if *i == item && ACTIONS.contains(verb) => {
+            if let Some(err) = read("action-error.txt") {
+                return Ok(fail(&err));
+            }
+            log_action(&base, args)?;
+            if kind == Kind::GitHub {
+                change(&base, verb, &number, args)?;
+            }
+            ok(String::new())
         }
         _ => fail(&format!(
             "fake {tool}: unknown command {}\n",

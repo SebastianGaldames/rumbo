@@ -2,18 +2,25 @@
 
 mod about;
 mod actions;
+mod ai_page;
 mod app_page;
+mod board;
+mod branch_prefix;
 mod changes;
 mod compare;
 mod conflicts;
 mod detail;
 mod diff_tools;
 mod diff_view;
+mod editors;
 mod file_history;
 mod github_picker;
 mod graph_paint;
 mod icons;
 mod jira_account;
+mod jira_link;
+mod mcp;
+mod open_in;
 mod ops;
 mod palette;
 mod pr_form;
@@ -24,10 +31,15 @@ mod repo_view;
 mod settings_view;
 mod shortcuts;
 mod skeletons;
+mod smooth;
 mod splash;
 mod start;
 mod state;
 mod summary;
+mod task_delete;
+mod task_form;
+mod task_links;
+mod task_view;
 mod terminal;
 mod theme;
 mod updater;
@@ -49,18 +61,41 @@ fn main() {
     let _ = STARTED.set(Instant::now());
     // A repository or a folder of repositories to open right away.
     let open = std::env::args_os().nth(1).map(PathBuf::from);
+    let is = |arg: &str| open.as_deref().is_some_and(|o| o.as_os_str() == arg);
+    // Started by the person's AI: no window, only answers.
+    if is(mcp::SERVE) {
+        return mcp::serve();
+    }
+    // Started by that server, to ask the person.
+    let (approve, notice) = (is(mcp::APPROVE), is(mcp::NOTICE));
+    let mut plan = None;
+    if approve || notice {
+        plan = if approve {
+            mcp::approve::read_plan()
+        } else {
+            mcp::read_line()
+        };
+        if plan.is_none() {
+            return;
+        }
+    }
 
     gpui_kit::application()
         .with_assets(icons::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             actions::bind_keys(cx);
+            // On macOS too: without its window Rumbo has nothing to show,
+            // and nothing would open it again.
+            cx.set_quit_mode(QuitMode::LastWindowClosed);
             // A downloaded update installs as Rumbo closes.
-            cx.on_app_quit(|cx| {
-                updater::install_on_quit(cx);
-                async {}
-            })
-            .detach();
+            if !approve && !notice {
+                cx.on_app_quit(|cx| {
+                    updater::install_on_quit(cx);
+                    async {}
+                })
+                .detach();
+            }
 
             let settings = Settings::load();
             // RUMBO_LANG=en|es and RUMBO_THEME=light|dark override the saved
@@ -78,6 +113,13 @@ fn main() {
             };
             cx.set_global(Strings(Rc::new(I18n::new(lang))));
             cx.set_global(Prefs(settings));
+            if let Some(plan) = plan {
+                return if approve {
+                    mcp::approve::open(plan, theme, cx)
+                } else {
+                    mcp::notice::open(plan, theme, cx)
+                };
+            }
 
             let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
             // The top bar draws the title bar itself (window buttons included on

@@ -1,32 +1,51 @@
 //! Right panel for a pull request (or GitLab merge request): its title,
-//! state, branches, review and checks, and three tabs: description,
-//! commits and files with their diffs.
+//! state, branches, review and checks, what can be done with it, and four
+//! tabs: the conversation (`pr_talk`), commits, files with their diffs and
+//! checks.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use rumbo_core::forge::{Checks, Forge, ForgeError, PrDetail, PrState, PullRequest, Review};
+use rumbo_core::forge::{
+    Action, Checks, Forge, ForgeError, MergeState, PrDetail, PrState, PullRequest, Review,
+};
 
+use crate::diff_tools::{file_button, open_large, panel_tools};
 use crate::diff_view::DiffView;
+use crate::smooth::SmoothScroll as _;
 use crate::state::{i18n, t, ta};
 use crate::theme::{change_color, change_letter};
 
+#[path = "pr_talk.rs"]
+mod pr_talk;
+
+#[derive(Clone)]
 pub enum PrEvent {
     Close,
     /// Show this commit in the graph.
     Reveal(String),
     /// Check out the pull request's branch.
     Checkout(u64),
+    /// The pull request was read in full.
+    Read,
+    Act(Action),
+    /// Ask how to merge it.
+    Merge,
+    Edit,
+    DeleteBranch,
+    /// Run these failed workflow runs again.
+    Rerun(Vec<u64>),
 }
 
 enum State {
@@ -37,9 +56,10 @@ enum State {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TabKind {
-    Description,
+    Talk,
     Commits,
     Files,
+    Checks,
 }
 
 pub struct PrPanel {
@@ -51,8 +71,15 @@ pub struct PrPanel {
     tab: TabKind,
     file: Option<usize>,
     diff: Entity<DiffView>,
+    /// The diff takes the whole repository view.
+    big: bool,
+    /// Enlarging starts from here, since the diff is not on screen.
+    focus: FocusHandle,
     scroll: ScrollHandle,
     generation: u64,
+    /// The comment being written, and those left half way in others.
+    comment: Entity<TextareaState>,
+    unsent: HashMap<u64, SharedString>,
     /// The repository is busy (a checkout is running).
     pub busy: bool,
 }
@@ -77,6 +104,11 @@ pub fn checks_look(checks: Checks, cx: &App) -> Option<(Hsla, IconName, &'static
         Checks::None => None,
         Checks::Passing => Some((theme.success, IconName::CircleCheck, "pr-checks-passing")),
         Checks::Failing => Some((theme.danger, IconName::CircleX, "pr-checks-failing")),
+        Checks::Cancelled => Some((
+            theme.warning,
+            IconName::TriangleAlert,
+            "pr-checks-cancelled",
+        )),
         Checks::Pending => Some((theme.warning, IconName::Loader, "pr-checks-pending")),
     }
 }
@@ -114,22 +146,35 @@ pub fn chip(color: Hsla, icon: Option<IconName>, text: String) -> Div {
 }
 
 impl PrPanel {
-    /// The enlarge button of the diff shows "shrink" while large.
+    /// The diff shows only while large.
     pub fn set_big(&mut self, big: bool, cx: &mut Context<Self>) {
+        self.big = big;
+        cx.notify();
         self.diff.update(cx, |d, cx| d.set_big(big, cx));
     }
 
-    pub fn new(repo: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(repo: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let comment = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .placeholder(t(cx, "pr-comment-placeholder"))
+        });
+        // Its buttons depend on whether something is written.
+        cx.observe(&comment, |_, _, cx| cx.notify()).detach();
         Self {
             repo,
             forge: None,
             summary: None,
             state: State::Loading,
-            tab: TabKind::Description,
+            tab: TabKind::Talk,
             file: None,
             diff: cx.new(DiffView::new),
+            big: false,
+            focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             generation: 0,
+            comment,
+            unsent: HashMap::new(),
             busy: false,
         }
     }
@@ -139,6 +184,26 @@ impl PrPanel {
         self.summary.as_ref().map(|p| p.number)
     }
 
+    /// Everything about the pull request shown, once read.
+    pub fn detail(&self) -> Option<Rc<PrDetail>> {
+        match &self.state {
+            State::Ready(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+
+    /// Changes the comment box to another pull request's text.
+    pub fn swap_comment(&mut self, to: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.number().filter(|n| *n != to) else {
+            return;
+        };
+        let text = self.comment.read(cx).value();
+        self.unsent.insert(from, text);
+        let text = self.unsent.remove(&to).unwrap_or_default();
+        self.comment
+            .update(cx, |s, cx| s.set_value(text, window, cx));
+    }
+
     /// Reads a pull request in the background (`gh pr view`, `gh pr diff`).
     pub fn show(&mut self, forge: Forge, pr: PullRequest, cx: &mut Context<Self>) {
         let same = self.number() == Some(pr.number);
@@ -146,11 +211,14 @@ impl PrPanel {
         let number = pr.number;
         self.summary = Some(pr);
         if !same {
-            self.tab = TabKind::Description;
+            self.tab = TabKind::Talk;
             self.file = None;
             self.diff.update(cx, |d, cx| d.clear(cx));
         }
-        self.state = State::Loading;
+        // Reading it again keeps what is on screen until the news arrive.
+        if !same || self.detail().is_none() {
+            self.state = State::Loading;
+        }
         self.generation += 1;
         let generation = self.generation;
         let repo = self.repo.clone();
@@ -167,6 +235,7 @@ impl PrPanel {
                     Ok(detail) => {
                         this.summary = Some(detail.pr.clone());
                         this.state = State::Ready(Rc::new(detail));
+                        cx.emit(PrEvent::Read);
                         let keep = this.file;
                         this.file = None;
                         if this.tab == TabKind::Files {
@@ -210,14 +279,6 @@ impl PrPanel {
         self.diff
             .update(cx, |d, cx| d.load(file.change, None, move || Ok(diff), cx));
         cx.notify();
-    }
-
-    fn open_in_browser(&self, cx: &mut Context<Self>) {
-        if let Some(pr) = &self.summary
-            && !pr.url.is_empty()
-        {
-            cx.open_url(&pr.url);
-        }
     }
 
     fn render_header(&self, pr: Option<&PullRequest>, cx: &mut Context<Self>) -> Div {
@@ -268,8 +329,16 @@ impl PrPanel {
         };
         let checks = checks_look(pr.checks, cx);
         let review = review_look(pr.review, cx);
+        let clash = pr.state == PrState::Open
+            && self
+                .detail()
+                .is_some_and(|d| d.merge == MergeState::Conflicts);
+        let danger = theme.danger;
+        let again = match self.detail() {
+            Some(d) if d.pr.state == PrState::Open => pr_talk::to_rerun(&d),
+            _ => Vec::new(),
+        };
         let approvals = pr.approvals.filter(|n| *n > 0);
-        let number = pr.number;
         v_flex()
             .flex_none()
             .px_4()
@@ -306,7 +375,7 @@ impl PrPanel {
                     )
                     .child(branch(pr.base.clone())),
             )
-            .when(checks.is_some() || review.is_some(), |d| {
+            .when(checks.is_some() || review.is_some() || clash, |d| {
                 d.child(
                     h_flex()
                         .gap_2()
@@ -319,58 +388,135 @@ impl PrPanel {
                                 [("count", n.into())],
                             )))
                         })
-                        .when_some(checks, |d, (c, i, id)| d.child(chip(c, Some(i), t(cx, id)))),
+                        .when_some(checks, |d, (c, i, id)| d.child(chip(c, Some(i), t(cx, id))))
+                        .when(!again.is_empty(), |d| {
+                            d.child(
+                                Button::new("pr-retry")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(crate::icons::RELOAD))
+                                    .label(t(cx, "pr-retry"))
+                                    .tooltip(ta(cx, "pr-rerun", [("count", again.len().into())]))
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        // Where they are seen running.
+                                        this.tab = TabKind::Checks;
+                                        cx.emit(PrEvent::Rerun(again.clone()));
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(clash, |d| {
+                            let icon = Some(IconName::TriangleAlert);
+                            d.child(chip(danger, icon, t(cx, "pr-conflicts")))
+                        }),
                 )
             })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pt_1()
-                    .child(
-                        Button::new("pr-browser")
-                            .small()
-                            .outline()
-                            .icon(IconName::ExternalLink)
-                            .label(t(cx, "pr-open-browser"))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx))),
-                    )
-                    .when(pr.state == PrState::Open, |d| {
-                        d.child(
-                            Button::new("pr-checkout")
-                                .small()
-                                .outline()
-                                .icon(IconName::Network)
-                                .label(t(cx, "pr-checkout"))
-                                .tooltip(ta(
-                                    cx,
-                                    "pr-checkout-tip",
-                                    [("branch", pr.head.clone().into())],
-                                ))
-                                .disabled(self.busy)
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(PrEvent::Checkout(number))
-                                })),
-                        )
-                    }),
-            )
+            .child(self.render_actions(pr, cx))
     }
 
-    fn render_description(&self, detail: &PrDetail, cx: &mut Context<Self>) -> AnyElement {
-        let muted_fg = cx.theme().muted_foreground;
-        let body = rumbo_core::forge::strip_images(detail.body.trim());
-        let content = if body.is_empty() {
-            div()
-                .text_sm()
-                .text_color(muted_fg)
-                .child(t(cx, "pr-no-description"))
-                .into_any_element()
-        } else {
-            TextView::markdown(("pr-body", detail.pr.number as usize), body)
-                .selectable(true)
-                .text_sm()
-                .into_any_element()
+    fn render_actions(&self, pr: &PullRequest, cx: &mut Context<Self>) -> Div {
+        let number = pr.number;
+        let open = pr.state == PrState::Open;
+        let ready = self.detail().is_some();
+        let act = |id: &'static str, label: &str| {
+            Button::new(id)
+                .small()
+                .label(t(cx, label))
+                .disabled(self.busy || !ready)
         };
-        self.scrolled("pr-description", div().px_4().py_3().child(content), cx)
+        h_flex()
+            .gap_2()
+            .pt_1()
+            .when(open && !pr.draft, |d| {
+                d.child(
+                    act("pr-merge", "pr-merge")
+                        .primary()
+                        .icon(Icon::new(crate::icons::MERGE))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PrEvent::Merge))),
+                )
+            })
+            .when(open && pr.draft, |d| {
+                d.child(
+                    act("pr-ready", "pr-ready")
+                        .primary()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PrEvent::Act(Action::Ready)))),
+                )
+            })
+            .when(open, |d| {
+                d.child(
+                    Button::new("pr-checkout")
+                        .small()
+                        .outline()
+                        .icon(IconName::Network)
+                        .label(t(cx, "pr-checkout"))
+                        .tooltip(ta(
+                            cx,
+                            "pr-checkout-tip",
+                            [("branch", pr.head.clone().into())],
+                        ))
+                        .disabled(self.busy)
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(PrEvent::Checkout(number))),
+                        ),
+                )
+            })
+            .when(!open, |d| {
+                d.child(
+                    act("pr-delete-branch", "pr-delete-branch")
+                        .outline()
+                        .icon(IconName::Delete)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PrEvent::DeleteBranch))),
+                )
+            })
+            .child(self.render_more(pr, ready, cx))
+    }
+
+    /// The rest of what can be done, in a menu.
+    fn render_more(
+        &self,
+        pr: &PullRequest,
+        ready: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut items: Vec<(&str, PrEvent)> = vec![("pr-edit", PrEvent::Edit)];
+        match pr.state {
+            PrState::Open => {
+                if !pr.draft {
+                    items.push(("pr-to-draft", PrEvent::Act(Action::Draft)));
+                }
+                items.push(("pr-close", PrEvent::Act(Action::Close)));
+            }
+            PrState::Closed => items.push(("pr-reopen", PrEvent::Act(Action::Reopen))),
+            PrState::Merged => {}
+        }
+        let items: Vec<(String, PrEvent)> =
+            items.into_iter().map(|(id, e)| (t(cx, id), e)).collect();
+        let off = self.busy || !ready;
+        let (browser, url) = (t(cx, "pr-open-browser"), pr.url.clone());
+        let weak = cx.entity().downgrade();
+        Button::new("pr-more")
+            .small()
+            .outline()
+            .icon(IconName::Ellipsis)
+            .tooltip(t(cx, "pr-more"))
+            .dropdown_menu(move |menu, _, _| {
+                let url = url.clone();
+                let mut menu = menu.item(
+                    PopupMenuItem::new(browser.clone())
+                        .disabled(url.is_empty())
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                );
+                for (label, event) in &items {
+                    let (weak, event) = (weak.clone(), event.clone());
+                    menu = menu.item(PopupMenuItem::new(label.clone()).disabled(off).on_click(
+                        move |_, _, cx| {
+                            weak.update(cx, |_, cx| cx.emit(event.clone())).ok();
+                        },
+                    ));
+                }
+                menu
+            })
     }
 
     fn scrolled(&self, id: &'static str, child: impl IntoElement, _cx: &App) -> AnyElement {
@@ -386,7 +532,7 @@ impl PrPanel {
                     .track_scroll(&self.scroll)
                     .child(child),
             )
-            .vertical_scrollbar(&self.scroll)
+            .smooth_scrollbar(&self.scroll)
             .into_any_element()
     }
 
@@ -526,6 +672,16 @@ impl PrPanel {
                                 .child(format!("−{}", f.removed)),
                         )
                     })
+                    .when(!self.big, |d| {
+                        let entity = cx.entity();
+                        d.child(file_button(i, cx, move |window, cx| {
+                            let focus = entity.update(cx, |this, cx| {
+                                this.select_file(i, cx);
+                                this.focus.clone()
+                            });
+                            open_large(&focus, window, cx);
+                        }))
+                    })
             })
             .collect();
         let error = detail.diff_error.as_ref().map(|e| {
@@ -543,12 +699,13 @@ impl PrPanel {
             .child(
                 div()
                     .relative()
-                    .flex_none()
-                    .max_h(relative(0.4))
+                    .when(self.big, |d| d.flex_none().max_h(relative(0.4)))
+                    .when(!self.big, |d| d.flex_1().min_h_0())
                     .child(
                         v_flex()
                             .id("pr-files")
-                            .max_h(px(260.0))
+                            .when(self.big, |d| d.max_h(px(260.0)))
+                            .when(!self.big, |d| d.size_full())
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .py_1()
@@ -564,16 +721,18 @@ impl PrPanel {
                             })
                             .children(rows),
                     )
-                    .vertical_scrollbar(&self.scroll),
+                    .smooth_scrollbar(&self.scroll),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(self.diff.clone()),
-            )
+            .when(self.big, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .border_t_1()
+                        .border_color(border)
+                        .child(self.diff.clone()),
+                )
+            })
             .into_any_element()
     }
 }
@@ -586,6 +745,7 @@ impl Render for PrPanel {
         let mut panel = v_flex()
             .size_full()
             .bg(bg)
+            .track_focus(&self.focus)
             .child(self.render_header(pr.as_ref(), cx));
         if let Some(pr) = &pr {
             panel = panel.child(self.render_meta(pr, cx));
@@ -612,9 +772,10 @@ impl Render for PrPanel {
                 let detail = detail.clone();
                 let tab = self.tab;
                 let index = match tab {
-                    TabKind::Description => 0,
+                    TabKind::Talk => 0,
                     TabKind::Commits => 1,
                     TabKind::Files => 2,
+                    TabKind::Checks => 3,
                 };
                 let weak = cx.entity().downgrade();
                 let bar = TabBar::new("pr-tabs")
@@ -624,13 +785,18 @@ impl Render for PrPanel {
                     .selected_index(index)
                     .on_click(move |ix: &usize, _, cx| {
                         let tab = match ix {
-                            0 => TabKind::Description,
+                            0 => TabKind::Talk,
                             1 => TabKind::Commits,
-                            _ => TabKind::Files,
+                            2 => TabKind::Files,
+                            _ => TabKind::Checks,
                         };
                         weak.update(cx, |this, cx| this.set_tab(tab, cx)).ok();
                     })
-                    .child(Tab::new().label(t(cx, "pr-tab-description")))
+                    .child(Tab::new().label(ta(
+                        cx,
+                        "pr-tab-talk",
+                        [("count", detail.talk.len().into())],
+                    )))
                     .child(Tab::new().label(ta(
                         cx,
                         "pr-tab-commits",
@@ -640,13 +806,36 @@ impl Render for PrPanel {
                         cx,
                         "pr-tab-files",
                         [("count", detail.files.len().into())],
+                    )))
+                    .child(Tab::new().label(ta(
+                        cx,
+                        "pr-tab-checks",
+                        [("count", detail.checks.len().into())],
                     )));
                 let body = match tab {
-                    TabKind::Description => self.render_description(&detail, cx),
+                    TabKind::Talk => self.render_talk(&detail, cx),
+                    TabKind::Checks => self.render_checks(&detail, cx),
                     TabKind::Commits => self.render_commits(&detail, cx),
                     TabKind::Files => self.render_files(&detail, cx),
                 };
-                panel = panel.child(div().flex_none().child(bar)).child(body);
+                let tools = h_flex()
+                    .flex_none()
+                    .pr_3()
+                    .child(div().flex_1().min_w_0().child(bar))
+                    .when(
+                        !self.big && self.tab == TabKind::Files && self.file.is_some(),
+                        |d| {
+                            d.child(panel_tools(
+                                self.diff.read(cx).whole(),
+                                &self.focus,
+                                cx,
+                                cx.listener(|this, whole: &bool, _, cx| {
+                                    this.diff.update(cx, |d, cx| d.set_whole(*whole, cx))
+                                }),
+                            ))
+                        },
+                    );
+                panel = panel.child(tools).child(body);
             }
         }
         panel

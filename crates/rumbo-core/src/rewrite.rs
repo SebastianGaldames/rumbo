@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use crate::Error;
-use crate::write::run;
+use crate::write::{run, run_en};
 
 /// What a reset keeps of the work in the commits it leaves out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub fn reset(repo: &Path, commit: &str, mode: ResetMode) -> Result<(), Error> {
         ResetMode::Mixed => "--mixed",
         ResetMode::Hard => "--hard",
     };
-    run(repo, &["reset", "--quiet", flag, commit, "--"]).map(drop)
+    run_en(repo, &["reset", "--quiet", flag, commit, "--"]).map(drop)
 }
 
 /// Why commits cannot be joined.
@@ -113,6 +113,14 @@ impl SquashPlan {
 /// done. They can be anywhere in the branch: the ones after them are put
 /// back on top unchanged.
 pub fn squash_plan(repo: &Path, oldest: &str, newest: &str) -> Result<SquashPlan, SquashProblem> {
+    // Joining may run a rebase, and cancels it if it fails: never on top of
+    // one the person has half way.
+    let git_dir = run(repo, &["rev-parse", "--absolute-git-dir"])?;
+    if crate::merge::in_progress(Path::new(git_dir.trim())).is_some() {
+        return Err(SquashProblem::Git(Error::Git(
+            "error: you need to resolve your current index first".into(),
+        )));
+    }
     let on_branch = |c: &str| run(repo, &["merge-base", "--is-ancestor", c, "HEAD"]).is_ok();
     let in_order = run(repo, &["merge-base", "--is-ancestor", oldest, newest]).is_ok();
     if !on_branch(oldest) || !on_branch(newest) || !in_order {
@@ -197,7 +205,7 @@ pub fn squash(
     )?;
     let joined = crate::write::check(out)?.trim().to_string();
     // Same files as `newest`: the commits after it apply without conflicts.
-    let replay = run(
+    let replay = run_en(
         repo,
         &[
             "-c",
@@ -397,5 +405,32 @@ mod tests {
             squash_plan(&repo.0, &top, &below),
             Err(SquashProblem::NotOnBranch)
         );
+    }
+
+    #[test]
+    fn no_squash_while_a_rebase_is_half_way() {
+        let repo = TempRepo::new("squash-in-rebase");
+        repo.write("a.txt", "one\n");
+        repo.commit("first");
+        repo.git(&["branch", "other"]);
+        for n in ["two", "three", "four"] {
+            repo.write("b.txt", n);
+            repo.commit(n);
+        }
+        repo.write("a.txt", "mine\n");
+        repo.commit("mine");
+        repo.git(&["switch", "--quiet", "other"]);
+        repo.write("a.txt", "theirs\n");
+        repo.commit("theirs");
+        repo.git(&["switch", "--quiet", "main"]);
+        assert_eq!(
+            crate::merge::rebase(&repo.0, "other").unwrap(),
+            crate::merge::Outcome::Conflicts(1)
+        );
+        assert!(matches!(
+            squash(&repo.0, "HEAD~2", "HEAD~1", "joined"),
+            Err(SquashProblem::Git(_))
+        ));
+        assert!(crate::merge::in_progress(&repo.0.join(".git")).is_some());
     }
 }

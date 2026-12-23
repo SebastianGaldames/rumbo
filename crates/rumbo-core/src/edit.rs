@@ -123,6 +123,25 @@ pub fn write_file(repo: &Path, path: &str, like: &TextFile, text: &str) -> Resul
     std::fs::write(repo.join(path), like.encode(text)).map_err(|e| EditError::Io(e.to_string()))
 }
 
+/// Writes `text` like [`write_file`], unless the file on disk is no longer
+/// `saved` (what the editor read or wrote last): someone else changed it
+/// meanwhile, and writing would throw that away.
+pub fn save_file(
+    repo: &Path,
+    path: &str,
+    like: &TextFile,
+    saved: &str,
+    text: &str,
+) -> Result<(), EditError> {
+    match read_file(repo, path) {
+        Ok(now) if now.text == saved => {}
+        Err(EditError::Missing) => {}
+        Err(EditError::Io(e)) => return Err(EditError::Io(e)),
+        _ => return Err(EditError::Changed),
+    }
+    write_file(repo, path, like, text)
+}
+
 /// Replaces lines `start..start + old.len()` (0-based) of `text` with
 /// `new`. Fails with [`EditError::Changed`] if those lines are no longer
 /// `old`. A final newline (or its absence) is kept.
@@ -323,5 +342,20 @@ mod tests {
         assert_eq!(language_of("web/App.TSX"), "tsx");
         assert_eq!(language_of("Dockerfile"), "bash");
         assert_eq!(language_of("notes"), "text");
+    }
+
+    #[test]
+    fn saving_does_not_overwrite_what_others_wrote() {
+        let repo = crate::test_repo::TempRepo::new("edit-changed");
+        repo.write("a.txt", "one\r\n");
+        let file = read_file(&repo.0, "a.txt").unwrap();
+        save_file(&repo.0, "a.txt", &file, "one\n", "two\n").unwrap();
+        assert_eq!(repo.read("a.txt"), "two\r\n");
+        repo.write("a.txt", "someone else\r\n");
+        assert_eq!(
+            save_file(&repo.0, "a.txt", &file, "two\n", "three\n"),
+            Err(EditError::Changed)
+        );
+        assert_eq!(repo.read("a.txt"), "someone else\r\n");
     }
 }

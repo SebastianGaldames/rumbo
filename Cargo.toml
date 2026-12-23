@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/SebastianGaldames/rumbo"
@@ -21,6 +21,8 @@ unic-langid = "0.9"
 similar = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The same one the toolkit renders Markdown with.
+markdown = "1"
 toml = "0.8"
 dirs = "6"
 gix = { version = "0.91", default-features = false, features = ["max-performance", "sha1", "basic", "status"] }
@@ -32,3 +34,13 @@ keyring = "4"
 lto = true
 codegen-units = 1
 strip = true
+
+# To use Rumbo while working on it: drawn as fast as a release, built in
+# seconds after a change. `cargo run --profile daily -p rumbo`.
+[profile.daily]
+inherits = "dev"
+opt-level = 1
+debug = false
+
+[profile.daily.package."*"]
+opt-level = 3

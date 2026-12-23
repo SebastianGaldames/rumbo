@@ -5,6 +5,10 @@
 /// format: `PROJ-123-fix-the-login`.
 pub const DEFAULT_BRANCH_FORMAT: &str = "{key}-{title}";
 
+/// What can go before a branch's name (`fix/PROJ-123`) when the person did
+/// not make a list of their own.
+pub const DEFAULT_PREFIXES: [&str; 5] = ["feat", "fix", "chore", "docs", "refactor"];
+
 /// The longest the title part of a branch name gets.
 const MAX_TITLE: usize = 48;
 
@@ -66,6 +70,42 @@ pub fn branch_name(format: &str, key: &str, title: &str) -> String {
         .replace("{key}", key)
         .replace("{title}", &slug(title));
     clean_ref(&name)
+}
+
+/// The prefix of `known` a branch name starts with (empty if none) and the
+/// rest of the name.
+pub fn split_prefix<'a>(name: &'a str, known: &[String]) -> (&'a str, &'a str) {
+    known
+        .iter()
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| {
+            let rest = name.strip_prefix(p.as_str())?.strip_prefix('/')?;
+            Some((&name[..p.len()], rest))
+        })
+        // `fix/web` before `fix`.
+        .max_by_key(|(p, _)| p.len())
+        .unwrap_or(("", name))
+}
+
+/// `name` with `prefix` in place of the one of `known` it has; an empty
+/// `prefix` leaves it without one.
+pub fn with_prefix(name: &str, prefix: &str, known: &[String]) -> String {
+    let (_, rest) = split_prefix(name, known);
+    if prefix.is_empty() {
+        rest.to_string()
+    } else {
+        format!("{prefix}/{rest}")
+    }
+}
+
+/// A prefix as typed (`Fix /`) made valid, without its last slash; `None`
+/// when nothing is left.
+pub fn clean_prefix(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    typed
+        .chars()
+        .any(char::is_alphanumeric)
+        .then(|| clean_ref(typed))
 }
 
 /// `Fix the login (again)!` → `fix-the-login-again`, at most [`MAX_TITLE`]
@@ -209,6 +249,21 @@ mod tests {
         );
         assert_eq!(branch_name("", "A1-2", "x"), "A1-2-x");
         assert_eq!(branch_name("{key}", "PROJ-1", "ignored"), "PROJ-1");
+    }
+
+    #[test]
+    fn prefixes() {
+        let known: Vec<String> = ["fix", "feat", "fix/web"].map(String::from).to_vec();
+        assert_eq!(with_prefix("KAN-4", "fix", &known), "fix/KAN-4");
+        assert_eq!(with_prefix("fix/KAN-4", "feat", &known), "feat/KAN-4");
+        assert_eq!(with_prefix("fix/web/KAN-4", "", &known), "KAN-4");
+        // Folders that are not a prefix stay.
+        assert_eq!(with_prefix("ana/KAN-4", "fix", &known), "fix/ana/KAN-4");
+        assert_eq!(split_prefix("fixes/a", &known), ("", "fixes/a"));
+        assert_eq!(split_prefix("fix/", &known), ("fix", ""));
+        assert_eq!(find_key("fix/KAN-4", &none()).as_deref(), Some("KAN-4"));
+        assert_eq!(clean_prefix(" hot fix/ ").as_deref(), Some("hot-fix"));
+        assert_eq!(clean_prefix(" / "), None);
     }
 
     #[test]

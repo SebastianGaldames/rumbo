@@ -10,7 +10,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -23,10 +22,13 @@ use rumbo_core::{ChangeKind, FileChange, WorkingChanges};
 use rumbo_diff::RichLine;
 
 use crate::actions::*;
-use crate::diff_tools::{expand_button, mode_toggle};
+use crate::diff_tools::{expand_button, file_button, mode_toggle, open_large, panel_tools};
+use crate::smooth::SmoothScroll as _;
 
 #[path = "changes_edit.rs"]
 mod changes_edit;
+#[path = "changes_split.rs"]
+mod changes_split;
 use crate::detail::{DIFF_ROW, diff_line};
 use crate::ops::{confirm, notify_info, notify_ok, show_error, spawn_op};
 use crate::state::{t, ta};
@@ -68,6 +70,8 @@ struct Selected {
 
 /// Height of a row in the list of files.
 const FILE_ROW: f32 = 26.0;
+/// Each list keeps room for its title and one file.
+const PANE_MIN: f32 = 60.0;
 /// How long a file takes to slide into its new list, or out of the old one.
 const MOVE_TIME: Duration = Duration::from_millis(200);
 
@@ -97,6 +101,9 @@ pub struct ChangesPanel {
     list_focus: FocusHandle,
     diff_scroll: UniformListScrollHandle,
     files_scroll: ScrollHandle,
+    staged_scroll: ScrollHandle,
+    /// Where the line between the two lists is while it is dragged.
+    split_drag: Option<f32>,
     summary: Entity<InputState>,
     body: Entity<TextareaState>,
     summary_empty: bool,
@@ -175,6 +182,8 @@ impl ChangesPanel {
             list_focus: cx.focus_handle(),
             diff_scroll: UniformListScrollHandle::new(),
             files_scroll: ScrollHandle::new(),
+            staged_scroll: ScrollHandle::new(),
+            split_drag: None,
             summary,
             body,
             summary_empty: true,
@@ -199,6 +208,11 @@ impl ChangesPanel {
     /// Lays the panel out large (files beside the diff) or not.
     pub fn set_big(&mut self, big: bool, cx: &mut Context<Self>) {
         self.big = big;
+        if !big {
+            // The side panel shows no blocks: the keys act on whole files.
+            self.hunk = None;
+            self.block_edit.take_if(|b| !b.dirty);
+        }
         cx.notify();
     }
 
@@ -206,13 +220,13 @@ impl ChangesPanel {
         window.focus(&self.list_focus, cx);
     }
 
-    /// All files in order: staged first.
+    /// All files in the order shown: the ones not staged first.
     fn entries(&self) -> Vec<(Area, &FileChange)> {
         self.work
-            .staged
+            .unstaged
             .iter()
-            .map(|f| (Area::Staged, f))
-            .chain(self.work.unstaged.iter().map(|f| (Area::Unstaged, f)))
+            .map(|f| (Area::Unstaged, f))
+            .chain(self.work.staged.iter().map(|f| (Area::Staged, f)))
             .collect()
     }
 
@@ -371,6 +385,11 @@ impl ChangesPanel {
         };
         let (area, f) = entries[next];
         let path = f.path.clone();
+        let (scroll, before) = match area {
+            Area::Unstaged => (&self.files_scroll, 0),
+            Area::Staged => (&self.staged_scroll, self.work.unstaged.len()),
+        };
+        scroll.scroll_to_item(next - before);
         self.select(area, path, window, cx);
     }
 
@@ -453,6 +472,13 @@ impl ChangesPanel {
         if self.busy {
             return;
         }
+        if self.dirty_path().as_deref() == Some(file.path.as_str()) {
+            // Git takes the file on disk, and the editor closes when the
+            // file leaves its list: save or drop the edits first.
+            return self.guard(w, cx, move |this, w, cx| {
+                this.toggle_file(area, file, w, cx)
+            });
+        }
         self.move_file(area, &file);
         let files = vec![file];
         match area {
@@ -504,7 +530,9 @@ impl ChangesPanel {
         if self.work.unstaged.is_empty() {
             return;
         }
-        self.run("error-title-stage", false, w, cx, |r| write::stage_all(&r));
+        self.guard(w, cx, |this, w, cx| {
+            this.run("error-title-stage", false, w, cx, |r| write::stage_all(&r))
+        });
     }
 
     fn unstage_all(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -858,6 +886,17 @@ impl ChangesPanel {
                         ),
                 )
             })
+            .when(!self.big, |d| {
+                let (entity, path) = (cx.entity(), file.path.clone());
+                let id = index + if staged { 0 } else { 1 << 20 };
+                d.child(file_button(id, cx, move |window, cx| {
+                    let focus = entity.update(cx, |this, cx| {
+                        this.select(area, path.clone(), window, cx);
+                        this.focus.clone()
+                    });
+                    open_large(&focus, window, cx);
+                }))
+            })
             .context_menu(move |menu, _, cx| {
                 let (weak, path) = (weak.clone(), history_path.clone());
                 menu.item(
@@ -922,6 +961,16 @@ impl ChangesPanel {
                             Area::Unstaged => this.stage_all(w, cx),
                         })),
                 )
+            })
+            .when(area == Area::Unstaged && !self.big, |d| {
+                // Edits not saved must not stay hidden in the large view.
+                d.children(self.is_dirty().then(|| self.save_controls(cx)).flatten())
+                    .child(panel_tools(
+                        self.whole,
+                        &self.focus,
+                        cx,
+                        cx.listener(|this, whole: &bool, w, cx| this.set_whole(*whole, w, cx)),
+                    ))
             })
     }
 
@@ -1000,35 +1049,57 @@ impl ChangesPanel {
                 .text_color(muted_fg)
                 .child(text)
         };
-        let mut col = v_flex().pb_1();
-        col = col.child(self.section_title(Area::Staged, self.work.staged.len(), cx));
-        if self.work.staged.is_empty() {
-            col = col.child(empty_note(t(cx, "changes-none-staged")));
-        }
         let work = self.work.clone();
-        col = col.children(self.file_rows(Area::Staged, &work.staged, cx));
-        col = col.child(self.section_title(Area::Unstaged, self.work.unstaged.len(), cx));
-        if self.work.unstaged.is_empty() {
-            col = col.child(empty_note(t(cx, "changes-none-unstaged")));
-        }
-        col = col.children(self.file_rows(Area::Unstaged, &work.unstaged, cx));
-        div()
-            .flex_none()
-            .relative()
-            .when(!self.big, |d| d.max_h(relative(0.42)))
-            .when(self.big, |d| d.flex_1().min_h_0())
+        let mut pane = |area: Area, files: &[FileChange]| {
+            let (id, list, none, scroll) = match area {
+                Area::Unstaged => (
+                    "unstaged-pane",
+                    "unstaged-files",
+                    "changes-none-unstaged",
+                    &self.files_scroll,
+                ),
+                Area::Staged => (
+                    "staged-pane",
+                    "staged-files",
+                    "changes-none-staged",
+                    &self.staged_scroll,
+                ),
+            };
+            v_flex()
+                .id(id)
+                .min_h(px(PANE_MIN))
+                .overflow_hidden()
+                .child(self.section_title(area, files.len(), cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(
+                            div()
+                                .id(list)
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(scroll)
+                                .when(files.is_empty(), |d| d.child(empty_note(t(cx, none))))
+                                .children(self.file_rows(area, files, cx)),
+                        )
+                        .smooth_scrollbar(scroll),
+                )
+        };
+        // What goes in the commit is below, next to the box that makes it.
+        let above = pane(Area::Unstaged, &work.unstaged);
+        let below = pane(Area::Staged, &work.staged);
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
             .border_b_1()
             .border_color(border)
-            .child(
-                div()
-                    .id("change-files")
-                    .size_full()
-                    .max_h(relative(1.0))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.files_scroll)
-                    .child(col),
-            )
-            .vertical_scrollbar(&self.files_scroll)
+            .child(above.flex_basis(relative(self.split(cx))).flex_shrink(1.0))
+            .child(self.split_line(cx))
+            .child(below.flex_1())
+            .on_drag_move(cx.listener(Self::drag_split))
     }
 
     fn render_diff(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1274,7 +1345,7 @@ impl ChangesPanel {
                     .flex_1()
                     .min_h_0()
                     .child(list)
-                    .vertical_scrollbar(&scroll),
+                    .smooth_scrollbar(&scroll),
             )
             .into_any_element()
     }
@@ -1364,6 +1435,7 @@ pub fn shortcut_text(binding: &'static str) -> String {
 
 impl Render for ChangesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_split(cx);
         let lang = crate::state::i18n(cx).lang();
         if self.placeholder_lang != Some(lang) {
             self.placeholder_lang = Some(lang);
@@ -1463,7 +1535,6 @@ impl Render for ChangesPanel {
                 )
                 .on_action(cx.listener(|this, _: &SelectNext, w, cx| this.move_selection(1, w, cx)))
                 .child(self.render_files(cx))
-                .child(div().flex_1().min_h_0().child(self.render_diff(cx)))
                 .into_any_element()
         };
         v_flex()

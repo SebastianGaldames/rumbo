@@ -151,6 +151,7 @@ pub fn file_history(path: &Path, file: &str) -> Result<Vec<FileCommit>, Error> {
     let text = run(
         &root,
         &[
+            crate::write::LITERAL_PATHS,
             "log",
             "--follow",
             "-M",

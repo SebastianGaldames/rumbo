@@ -212,7 +212,11 @@ fn remote_run(
     use crate::problem::{Problem, explain};
     match explain(&output.combined()) {
         Problem::AuthFailed | Problem::RemoteNotFound => {
-            if let Ok(url) = run(repo, &["remote", "get-url", remote.unwrap_or("origin")]) {
+            let name = remote
+                .map(str::to_string)
+                .or_else(|| upstream(repo).map(|u| u.remote))
+                .unwrap_or_else(|| "origin".into());
+            if let Ok(url) = run(repo, &["remote", "get-url", &name]) {
                 git_auth::forget(url.trim());
             }
             run_progress_as(repo, args, None, progress)
@@ -380,6 +384,51 @@ pub fn publish(
         commits: plan.ahead,
         target: format!("{remote}/{branch}"),
     })
+}
+
+/// The commit a branch is at on `remote` now, or `None` if it is not there.
+pub fn remote_branch(
+    repo: &Path,
+    logins: &[String],
+    remote: &str,
+    branch: &str,
+) -> Result<Option<String>, Error> {
+    let full = format!("refs/heads/{branch}");
+    let args = ["ls-remote", remote, &full];
+    let out = checked(remote_run(
+        repo,
+        Some(remote),
+        logins,
+        false,
+        &args,
+        &|_| {},
+    )?)?;
+    let mut lines = out.stdout.lines().filter_map(|l| l.split_once('\t'));
+    Ok(lines
+        .find(|(_, name)| *name == full)
+        .map(|(id, _)| id.to_string()))
+}
+
+/// Deletes a branch from `remote`, only if it is still at commit `at`.
+pub fn delete_remote_branch(
+    repo: &Path,
+    logins: &[String],
+    remote: &str,
+    branch: &str,
+    at: &str,
+) -> Result<(), Error> {
+    let lease = format!("--force-with-lease=refs/heads/{branch}:{at}");
+    let gone = format!(":refs/heads/{branch}");
+    let args = ["push", "--progress", &lease, remote, &gone];
+    checked(remote_run(
+        repo,
+        Some(remote),
+        logins,
+        true,
+        &args,
+        &|_| {},
+    )?)
+    .map(drop)
 }
 
 /// Sends tags to `remote`: all of them, or only `tag`.

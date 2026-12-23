@@ -1,12 +1,12 @@
 //! The list of keyboard shortcuts (`Mod+/`).
 
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::actions::m;
 use crate::changes::shortcut_text;
+use crate::smooth::SmoothScroll as _;
 use crate::state::t;
 
 /// Keys and the message id that describes them.
@@ -26,6 +26,7 @@ fn groups() -> Vec<(&'static str, Vec<Row>)> {
                 (vec!["ctrl-tab", "ctrl-shift-tab"], "sc-next-tab"),
                 (vec![m!("1")], "sc-goto-tab"),
                 (vec![m!("k")], "sc-palette"),
+                (vec![m!("shift-j")], "sc-board"),
                 (vec![m!("/")], "sc-shortcuts"),
                 (vec!["f5"], "sc-reload"),
             ],
@@ -33,7 +34,7 @@ fn groups() -> Vec<(&'static str, Vec<Row>)> {
         (
             "shortcuts-navigation",
             vec![
-                (vec![m!("alt-1"), m!("alt-4")], "sc-sections"),
+                (vec![m!("alt-1"), m!("alt-5")], "sc-sections"),
                 (vec!["up", "down"], "sc-move"),
                 (vec!["enter"], "sc-open-item"),
                 (vec!["escape"], "sc-close-panel"),
@@ -125,7 +126,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
                             .pr_3()
                             .child(col),
                     )
-                    .vertical_scrollbar(&scroll),
+                    .smooth_scrollbar(&scroll),
             )
     });
 }

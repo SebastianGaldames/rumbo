@@ -11,6 +11,7 @@ gix.workspace = true
 notify.workspace = true
 rumbo-diff.workspace = true
 serde_json.workspace = true
+markdown.workspace = true
 ureq.workspace = true
 keyring.workspace = true
 dirs.workspace = true
