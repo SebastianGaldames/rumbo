@@ -280,19 +280,23 @@ impl Render for LinkForm {
     }
 }
 
-/// Every folder and the Jira it uses, with a button to choose it.
-pub fn list(cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (muted_fg, border, card) = (theme.muted_foreground, theme.border, theme.sidebar);
-    let s = settings(cx);
-    let mut places: Vec<(PathBuf, String)> = s
-        .projects_by_recency()
+/// The folder and name of each project, the last one opened first.
+pub fn project_folders(s: &Settings) -> Vec<(PathBuf, String)> {
+    s.projects_by_recency()
         .into_iter()
         .filter_map(|i| {
             let p = &s.projects[i];
             Some((p.root.clone()?, p.name.clone()))
         })
-        .collect();
+        .collect()
+}
+
+/// Every folder and the Jira it uses, with a button to choose it.
+pub fn list(cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (muted_fg, border, card) = (theme.muted_foreground, theme.border, theme.sidebar);
+    let s = settings(cx);
+    let mut places = project_folders(s);
     // Repositories opened without a folder that have one of their own.
     for link in &s.jira_links {
         if !places.iter().any(|(p, _)| *p == link.place) {

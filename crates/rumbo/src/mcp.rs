@@ -5,9 +5,12 @@
 //!
 //! The answers are short on purpose: the AI reads them again on every step.
 //! Whatever writes is first shown to the person in a window (`approve`) and
-//! done only if they approve it.
+//! done only if they approve it. The steps the person set to automatic are
+//! done at once (`Plan::free`) and shown afterwards (`notice`), or in the
+//! window that asks for the rest.
 
 pub mod approve;
+pub mod notice;
 mod work;
 
 use std::io::{BufRead as _, Read as _, Write as _};
@@ -15,7 +18,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 
-use rumbo_config::Settings;
+use rumbo_config::{AiStep, Settings};
 use serde_json::{Value, json};
 
 /// Protocol versions this server speaks, the newest first.
@@ -24,10 +27,20 @@ const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// The argument that starts the server, and the one that asks the person.
 pub const SERVE: &str = "--mcp";
 pub const APPROVE: &str = "--approve";
+/// Shows what was done where nothing is asked.
+pub const NOTICE: &str = "--notice";
+
+/// The JSON line the server hands a window it starts.
+pub fn read_line() -> Option<Value> {
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).ok()?;
+    serde_json::from_str(&line).ok()
+}
 
 const INSTRUCTIONS: &str = "Rumbo does Git, Jira and pull request work in one call. \
 It shows the person everything in a window and waits for their approval, so call it \
-directly instead of asking first. If you do not know the changes yet, status with \
+directly instead of asking first. What the person set to automatic is done at \
+once: send only what they asked for. If you do not know the changes yet, status with \
 diff=true is enough to write the texts: do not run git, gh or Jira commands for it.";
 
 /// What the reading thread and the one that works share.
@@ -268,13 +281,50 @@ fn card_alone(args: &Value) -> Value {
     })
 }
 
+/// Tells the person what was done, without waiting for them. The work is
+/// done already: a window that cannot open changes nothing.
+fn show(notice: Value) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let child = Command::new(exe)
+        .arg(NOTICE)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else { return };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "{notice}");
+    }
+    std::thread::spawn(move || child.wait());
+}
+
 fn submit(args: &Value, session: &Session) -> Result<String, String> {
     let settings = Settings::load();
     let plan = work::plan(&find_repo(args)?, args, &settings)?;
-    if !session.ask(&plan.describe())? {
-        return Err("The person did not approve it. Nothing was done. Ask what to change.".into());
+    let mut so_far = plan.start();
+    let free = plan.free(&settings);
+    if !free.is_empty() {
+        if session.lock().cancelled {
+            return Err("Cancelled. Nothing was done.".into());
+        }
+        let result = plan.run(&mut so_far, &free);
+        if result.is_err() || so_far.left.is_empty() {
+            show(notice::message(plan.root(), &result));
+            return result;
+        }
     }
-    plan.run()
+    match session.ask(&plan.describe(&so_far)) {
+        Ok(true) => plan.run(&mut so_far, &AiStep::ALL),
+        Ok(false) if so_far.done.is_empty() => {
+            Err("The person did not approve it. Nothing was done. Ask what to change.".into())
+        }
+        Ok(false) => {
+            Err(so_far.stopped("The person did not approve the rest. Ask what to change."))
+        }
+        Err(e) => Err(so_far.stopped(&e)),
+    }
 }
 
 /// The repository named, the one the AI works in, or the only one inside

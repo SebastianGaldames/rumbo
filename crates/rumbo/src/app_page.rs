@@ -8,6 +8,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::ai_page::AiPage;
 use crate::github_picker::GithubPicker;
 use crate::jira_account::JiraAccountView;
 use crate::settings_view::{SettingsView, TaskSettings};
@@ -45,6 +46,7 @@ pub struct AppPage {
     settings: Option<Entity<SettingsView>>,
     /// Made when a task tool's section is first shown.
     tasks: Option<Entity<TaskSettings>>,
+    ai: Option<Entity<AiPage>>,
     focus: FocusHandle,
 }
 
@@ -62,6 +64,7 @@ impl AppPage {
             jira: None,
             settings: None,
             tasks: None,
+            ai: None,
             focus: cx.focus_handle(),
         };
         this.show(section, window, cx);
@@ -86,6 +89,12 @@ impl AppPage {
         }
         if section == Section::Jira && self.tasks.is_none() {
             self.tasks = Some(cx.new(|cx| TaskSettings::new(window, cx)));
+        }
+        if section == Section::Ai {
+            match &self.ai {
+                Some(ai) => ai.update(cx, |ai, cx| ai.refresh(window, cx)),
+                None => self.ai = Some(cx.new(|cx| AiPage::new(window, cx))),
+            }
         }
         cx.notify();
     }
@@ -189,7 +198,7 @@ impl Render for AppPage {
             ),
             Section::Ai => (
                 t(cx, "ai-section"),
-                crate::ai_page::body(cx).into_any_element(),
+                v_flex().children(self.ai.clone()).into_any_element(),
             ),
             Section::About => (
                 t(cx, "about-title"),

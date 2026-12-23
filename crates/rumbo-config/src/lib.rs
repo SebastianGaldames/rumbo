@@ -48,6 +48,29 @@ pub struct JiraLink {
     pub board: Option<u64>,
 }
 
+/// What the person's AI can ask for, in the order it is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiStep {
+    Card,
+    Branch,
+    Commit,
+    Push,
+    Pr,
+}
+
+impl AiStep {
+    pub const ALL: [Self; 5] = [Self::Card, Self::Branch, Self::Commit, Self::Push, Self::Pr];
+}
+
+/// What the AI may do without asking in one folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiPlace {
+    pub place: PathBuf,
+    pub steps: Vec<AiStep>,
+}
+
 /// A group of repositories that belong together, e.g. `api`, `web` and
 /// `mobile` of one product.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +149,18 @@ pub struct Settings {
     /// The Jira each folder uses.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub jira_links: Vec<JiraLink>,
+    /// What the person's AI may do without asking, in every folder opened
+    /// in Rumbo that has no choice of its own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ai_alone: Vec<AiStep>,
+    /// Folders (as in `jira_links`) with a choice of their own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ai_places: Vec<AiPlace>,
+    /// Before the steps were apart: read into `ai_places`.
+    #[serde(skip_serializing)]
+    ai_auto: Vec<PathBuf>,
+    #[serde(skip_serializing)]
+    ai_auto_online: Vec<PathBuf>,
     /// The only site older settings had: read into `jira_accounts`.
     #[serde(skip_serializing)]
     jira: Option<JiraAccount>,
@@ -227,6 +262,14 @@ impl Settings {
         if let Some(old) = s.jira.take() {
             s.add_jira_account(old);
         }
+        let online = std::mem::take(&mut s.ai_auto_online);
+        for place in std::mem::take(&mut s.ai_auto) {
+            let steps = match online.contains(&place) {
+                true => AiStep::ALL.to_vec(),
+                false => vec![AiStep::Branch, AiStep::Commit],
+            };
+            s.ai_places.push(AiPlace { place, steps });
+        }
         Ok(s)
     }
 
@@ -256,6 +299,47 @@ impl Settings {
 
     pub fn remove_jira_link(&mut self, place: &Path) {
         self.jira_links.retain(|l| l.place != place);
+    }
+
+    /// What the AI may do alone in a folder: its own choice, or else the
+    /// one for every folder.
+    pub fn ai_steps(&self, place: &Path) -> &[AiStep] {
+        self.ai_own(place).unwrap_or(&self.ai_alone)
+    }
+
+    /// The folder's own choice, if it has one.
+    pub fn ai_own(&self, place: &Path) -> Option<&[AiStep]> {
+        let own = self.ai_places.iter().find(|p| p.place == place)?;
+        Some(&own.steps)
+    }
+
+    /// Changes a step for every folder (`None`) or for one, which then has
+    /// a choice of its own.
+    pub fn set_ai_step(&mut self, place: Option<&Path>, step: AiStep, on: bool) {
+        let mut steps = match place {
+            Some(p) => self.ai_steps(p).to_vec(),
+            None => self.ai_alone.clone(),
+        };
+        steps.retain(|s| *s != step);
+        if on {
+            steps.push(step);
+        }
+        steps.sort_unstable();
+        match place {
+            Some(p) => {
+                self.follow_ai_alone(p);
+                self.ai_places.push(AiPlace {
+                    place: p.to_path_buf(),
+                    steps,
+                });
+            }
+            None => self.ai_alone = steps,
+        }
+    }
+
+    /// The folder goes back to the choice for every folder.
+    pub fn follow_ai_alone(&mut self, place: &Path) {
+        self.ai_places.retain(|p| p.place != place);
     }
 
     pub fn to_toml(&self) -> String {
@@ -433,6 +517,20 @@ mod tests {
         s.set_jira_link(link("mine", "home"));
         s.branch_format = Some("feature/{key}-{title}".into());
         s.branch_prefixes = Some(vec!["fix".into()]);
+        let work = Path::new("work");
+        s.set_ai_step(None, AiStep::Commit, true);
+        s.set_ai_step(None, AiStep::Card, true);
+        assert_eq!(s.ai_steps(work), [AiStep::Card, AiStep::Commit]);
+        assert!(s.ai_own(work).is_none());
+        // Its own choice starts from the general one and is apart from then on.
+        s.set_ai_step(Some(work), AiStep::Card, false);
+        s.set_ai_step(None, AiStep::Push, true);
+        assert_eq!(s.ai_steps(work), [AiStep::Commit]);
+        s.set_ai_step(Some(work), AiStep::Commit, false);
+        assert!(s.ai_steps(work).is_empty() && s.ai_own(work).is_some());
+        s.follow_ai_alone(work);
+        assert_eq!(s.ai_steps(work).len(), 3);
+        s.set_ai_step(Some(work), AiStep::Pr, true);
         s.branch_prefix = Some(String::new());
         let text = s.to_toml();
         assert!(!text.contains("token"));
@@ -583,6 +681,15 @@ mod tests {
         assert_eq!(Settings::from_toml(&text).unwrap(), s);
         assert!(s.set_colors(repo, BTreeMap::new()));
         assert!(s.branch_colors.is_empty());
+    }
+
+    #[test]
+    fn older_automatic_choices_are_kept() {
+        let s = Settings::from_toml("ai_auto = ['a', 'b']\nai_auto_online = ['b']").unwrap();
+        assert_eq!(s.ai_steps(Path::new("a")), [AiStep::Branch, AiStep::Commit]);
+        assert_eq!(s.ai_steps(Path::new("b")), AiStep::ALL);
+        assert!(s.ai_steps(Path::new("c")).is_empty());
+        assert_eq!(Settings::from_toml(&s.to_toml()).unwrap(), s);
     }
 
     #[test]
