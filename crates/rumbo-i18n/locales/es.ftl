@@ -173,6 +173,7 @@ changes-staged = Preparados
 changes-unstaged = Sin preparar
 changes-none-staged = Nada preparado todavía. Marca los archivos o bloques que quieres en el commit.
 changes-none-unstaged = No quedan cambios sin preparar.
+changes-split = Arrastra hacia arriba o hacia abajo para dar más espacio a una lista. Doble clic: vuelve al medio
 stage-all = Preparar todo
 unstage-all = Quitar todo
 stage-file = Preparar archivo

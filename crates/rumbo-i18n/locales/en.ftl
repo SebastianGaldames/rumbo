@@ -164,6 +164,7 @@ changes-staged = Staged
 changes-unstaged = Not staged
 changes-none-staged = Nothing staged yet. Check the files or blocks you want in the commit.
 changes-none-unstaged = No changes left to stage.
+changes-split = Drag up or down to give one list more room. Double click: back to the middle
 stage-all = Stage all
 unstage-all = Unstage all
 stage-file = Stage file
