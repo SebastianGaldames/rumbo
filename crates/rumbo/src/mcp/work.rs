@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use rumbo_config::Settings;
+use rumbo_config::{AiStep, Settings};
 use rumbo_core::forge::{self, Forge, NewPr, Problem};
 use rumbo_core::jira::card::Extras;
 use rumbo_core::jira::{Login, NewCard, Stage, card_url};
@@ -22,21 +22,38 @@ const MAX_ERROR: usize = 600;
 
 /// The path as Rumbo's settings write it (the case of a drive letter or a
 /// link may differ), so the folder's Jira is found.
-fn known_path(root: &Path, settings: &Settings) -> PathBuf {
+fn find_known(root: &Path, settings: &Settings) -> Option<PathBuf> {
     let real = |p: &Path| std::fs::canonicalize(p).ok();
-    let wanted = real(root);
+    let wanted = real(root)?;
     let repos = settings.projects.iter().flat_map(|p| &p.repos);
+    let open = settings.session.iter().flat_map(|s| &s.groups);
     repos
         .chain(&settings.recent_repos)
+        .chain(open.flat_map(|g| &g.listed))
         .chain(settings.jira_links.iter().map(|l| &l.place))
-        .find(|p| wanted.is_some() && real(p) == wanted)
+        .chain(settings.ai_places.iter().map(|p| &p.place))
+        .find(|p| real(p).as_ref() == Some(&wanted))
         .cloned()
-        .unwrap_or_else(|| root.to_path_buf())
+}
+
+fn known_path(root: &Path, settings: &Settings) -> PathBuf {
+    find_known(root, settings).unwrap_or_else(|| root.to_path_buf())
 }
 
 fn login_of(root: &Path, settings: &Settings) -> Option<Login> {
     let place = jira_link::place_in(settings, &known_path(root, settings)).0;
     jira_link::login_in(settings, &place)
+}
+
+/// What the person lets their AI do in this folder without asking: nothing
+/// where Rumbo never was.
+fn automatic<'a>(root: &Path, settings: &'a Settings) -> &'a [AiStep] {
+    let known = find_known(root, settings);
+    let (place, _) = jira_link::place_in(settings, known.as_deref().unwrap_or(root));
+    if known.is_none() && place == root {
+        return &[];
+    }
+    settings.ai_steps(&place)
 }
 
 fn short(e: impl std::fmt::Display) -> String {
@@ -262,6 +279,8 @@ pub struct Plan {
     commit: Option<CommitPlan>,
     /// The remote to publish to, or `None` inside for the branch's own.
     push: Option<Option<String>>,
+    /// All of it is on the remote already: pushing sends nothing.
+    pushed: bool,
     pr: Option<(Forge, NewPr)>,
 }
 
@@ -364,7 +383,9 @@ pub fn plan(root: &Path, args: &Value, settings: &Settings) -> Result<Plan, Stri
     if card.is_none() && branch.is_none() && commit.is_none() && pr.is_none() && sync.ahead == 0 {
         return Err("Nothing to do: no card, branch, message or pr, and nothing to push.".into());
     }
+    let pushed = branch.is_none() && commit.is_none() && sync.upstream.is_some() && sync.ahead == 0;
     Ok(Plan {
+        pushed,
         root: root.to_path_buf(),
         head: head(root),
         logins: settings.github_accounts.clone(),
@@ -538,6 +559,65 @@ fn with_key(title: &str, key: &str) -> String {
 }
 
 impl Plan {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// What is asked for, in the order it is done.
+    fn asked(&self) -> Vec<AiStep> {
+        let has = |step: &AiStep| match step {
+            AiStep::Card => self.card.is_some(),
+            AiStep::Branch => self.branch.is_some(),
+            AiStep::Commit => self.commit.is_some(),
+            AiStep::Push => self.push.is_some(),
+            AiStep::Pr => self.pr.is_some(),
+        };
+        AiStep::ALL.into_iter().filter(has).collect()
+    }
+
+    /// What may be done without asking: the first steps, up to one the
+    /// person did not set to automatic in this folder. Nothing at all when
+    /// a file looks like a secret or the main branch would be written.
+    pub fn free(&self, settings: &Settings) -> Vec<AiStep> {
+        let secret = self.commit.as_ref().is_some_and(|c| {
+            !c.skipped.is_empty() || c.files.iter().any(|f| looks_secret(&f.path))
+        });
+        if secret || self.touches_main() {
+            return Vec::new();
+        }
+        let on = automatic(&self.root, settings);
+        let free = |s: &AiStep| on.contains(s) || (*s == AiStep::Push && self.pushed);
+        let mut steps: Vec<_> = self.asked().into_iter().take_while(free).collect();
+        // Sending nothing is not worth a notice of its own.
+        if steps == [AiStep::Push] && self.pushed {
+            steps.clear();
+        }
+        steps
+    }
+
+    fn touches_main(&self) -> bool {
+        if self.commit.is_none() && self.push.is_none() {
+            return false;
+        }
+        let on = match &self.branch {
+            // Made from a card: never the main one.
+            Some(BranchPlan::Card { .. }) => return false,
+            Some(BranchPlan::Named(name)) => name.clone(),
+            None => self.from.clone().unwrap_or_default(),
+        };
+        let is_main = |name: &str| {
+            let main = |remote: &str| main_branch(&self.root, remote);
+            let remotes = write::run(&self.root, &["remote"]).unwrap_or_default();
+            matches!(name, "" | "main" | "master" | "trunk")
+                || remotes.lines().any(|r| main(r).as_deref() == Some(name))
+        };
+        // A branch may follow one with another name.
+        let target = sync::upstream(&self.root)
+            .filter(|_| self.branch.is_none())
+            .and_then(|u| Some(u.name.split_once('/')?.1.to_string()));
+        is_main(&on) || target.is_some_and(|t| is_main(&t))
+    }
+
     /// The new branch's name for a card's key.
     fn branch_name(&self, key: &str) -> Option<String> {
         Some(match self.branch.as_ref()? {
@@ -571,17 +651,35 @@ impl Plan {
         }
     }
 
-    /// What the person approves, for the window.
-    pub fn describe(&self) -> Value {
+    pub fn start(&self) -> Progress {
+        Progress {
+            left: self.asked(),
+            done: Vec::new(),
+            key: None,
+            at: (self.from.clone(), self.head.clone()),
+        }
+    }
+
+    /// What the person approves, for the window: what is left to do, and
+    /// what was done already.
+    pub fn describe(&self, so_far: &Progress) -> Value {
         // Jira gives the number: `KEY-N` until then.
-        let key = self.card.as_ref().map(|c| format!("{}-N", c.new.project));
+        let key = so_far.key.clone();
+        let key = key.or(self.card.as_ref().map(|c| format!("{}-N", c.new.project)));
         let key = key.as_deref();
         let branch = self.branch_name(key.unwrap_or_default());
         let on = branch.clone().or(self.from.clone()).unwrap_or_default();
         let name = self.root.file_name().unwrap_or(self.root.as_os_str());
+        let left = |step: AiStep| so_far.left.contains(&step);
+        let card = self.card.as_ref().filter(|_| left(AiStep::Card));
+        let branch = branch.filter(|_| left(AiStep::Branch));
+        let commit = self.commit.as_ref().filter(|_| left(AiStep::Commit));
+        let push = self.push.as_ref().filter(|_| left(AiStep::Push));
+        let pr = self.pr.as_ref().filter(|_| left(AiStep::Pr));
         json!({
             "repo": name.to_string_lossy(),
-            "card": self.card.as_ref().map(|c| json!({
+            "done": so_far.done,
+            "card": card.map(|c| json!({
                 "project": c.new.project,
                 "type": c.new.kind.name,
                 "title": c.new.title,
@@ -590,17 +688,17 @@ impl Plan {
                 "doing": self.branch.is_some(),
             })),
             "branch": branch.map(|b| json!({ "name": b, "from": self.from })),
-            "commit": self.commit.as_ref().map(|c| json!({
+            "commit": commit.map(|c| json!({
                 "branch": on,
                 "message": self.filled(&c.message, key),
                 "files": c.files.iter().map(|f| json!([letter(f.kind), f.path])).collect::<Vec<_>>(),
                 "skipped": c.skipped,
             })),
-            "push": self.push.as_ref().map(|r| match r {
+            "push": push.map(|r| match r {
                 Some(remote) => format!("{remote}/{on}"),
                 None => sync::upstream(&self.root).map(|u| u.name).unwrap_or_default(),
             }),
-            "pr": self.pr.as_ref().map(|(forge, p)| json!({
+            "pr": pr.map(|(forge, p)| json!({
                 "where": forge.web_url(),
                 "title": self.pr_title(key),
                 "body": self.filled(&p.body, key),
@@ -610,104 +708,149 @@ impl Plan {
         })
     }
 
-    /// Does it, in order. The answer is what the AI tells the person.
-    pub fn run(&self) -> Result<String, String> {
-        let mut done: Vec<String> = Vec::new();
-        match self.steps(&mut done) {
-            Ok(()) => Ok(done.join("\n")),
-            Err(e) if done.is_empty() => Err(format!("{e}\nNothing was done.")),
-            Err(e) => Err(format!(
-                "{e}\nAlready done, do not repeat it (call again without those parts):\n{}",
-                done.join("\n")
-            )),
+    /// Does the steps in `which` that are left, in order. The answer is what
+    /// the AI tells the person.
+    pub fn run(&self, so_far: &mut Progress, which: &[AiStep]) -> Result<String, String> {
+        match self.steps(so_far, which) {
+            Ok(()) => Ok(so_far.done.join("\n")),
+            Err(e) => Err(so_far.stopped(&e)),
         }
     }
 
-    fn steps(&self, done: &mut Vec<String>) -> Result<(), String> {
+    fn steps(&self, so_far: &mut Progress, which: &[AiStep]) -> Result<(), String> {
         // The person approved what they saw: not something else.
-        if sync::current_branch(&self.root) != self.from || head(&self.root) != self.head {
+        if (sync::current_branch(&self.root), head(&self.root)) != so_far.at {
             return Err(
                 "The repository changed while the person decided: check status again.".into(),
             );
         }
-        let mut key = None;
-        if let Some(c) = &self.card {
-            let card = c
-                .login
-                .create_card(&c.new)
-                .map_err(|e| format!("Jira: {}", short(e)))?;
-            done.push(format!(
-                "card: {} {}",
-                card.key,
-                card_url(&c.login.site, &card.key)
-            ));
-            let extras = Extras {
-                subtasks: c.subtasks.clone(),
-                ..Extras::default()
-            };
-            for m in c.login.add_extras(&card.key, &extras) {
-                done.push(format!("not added to the card: {}", m.what));
-            }
-            key = Some(card.key);
+        while let Some(step) = so_far.left.first().copied().filter(|s| which.contains(s)) {
+            self.step(step, so_far)?;
+            so_far.left.remove(0);
         }
-        let key = key.as_deref();
-        if let Some(name) = self.branch_name(key.unwrap_or_default()) {
-            write::create_branch(&self.root, &name, None, true)
-                .map_err(|e| format!("branch {name}: {}", short(e)))?;
-            done.push(format!("branch: {name}"));
-        }
-        if let Some(c) = &self.commit {
-            if !c.staged {
-                write::stage(&self.root, &c.files).map_err(|e| format!("stage: {}", short(e)))?;
-            }
-            write::commit(&self.root, &self.filled(&c.message, key), false)
-                .map_err(|e| format!("commit: {}", short(e)))?;
-            let id = head(&self.root);
-            done.push(format!(
-                "commit: {} ({} files)",
-                id.get(..7).unwrap_or(&id),
-                c.files.len()
-            ));
-            if !c.skipped.is_empty() {
+        so_far.at = (sync::current_branch(&self.root), head(&self.root));
+        Ok(())
+    }
+
+    fn step(&self, step: AiStep, so_far: &mut Progress) -> Result<(), String> {
+        let done = &mut so_far.done;
+        match step {
+            AiStep::Card => {
+                let Some(c) = &self.card else { return Ok(()) };
+                let card = c
+                    .login
+                    .create_card(&c.new)
+                    .map_err(|e| format!("Jira: {}", short(e)))?;
                 done.push(format!(
-                    "left out, may hold secrets: {}",
-                    c.skipped.join(", ")
+                    "card: {} {}",
+                    card.key,
+                    card_url(&c.login.site, &card.key)
                 ));
+                let extras = Extras {
+                    subtasks: c.subtasks.clone(),
+                    ..Extras::default()
+                };
+                for m in c.login.add_extras(&card.key, &extras) {
+                    done.push(format!("not added to the card: {}", m.what));
+                }
+                so_far.key = Some(card.key);
             }
-        }
-        // Work started: the card shows it. Not worth stopping for.
-        if let (Some(c), Some(key), true) = (&self.card, key, self.branch.is_some())
-            && let Ok(moves) = c.login.moves(key)
-            && let Some(m) = moves.iter().find(|m| m.stage == Stage::Doing)
-            && c.login.apply_move(key, &m.id).is_ok()
-        {
-            done.push(format!("card moved to: {}", m.status));
-        }
-        if let Some(remote) = &self.push {
-            let pushed = match remote {
-                Some(remote) => sync::publish(&self.root, &self.logins, remote, &|_: &str| {}),
-                None => sync::push(&self.root, &self.logins, &|_: &str| {}),
-            };
-            let pushed = pushed.map_err(|e| format!("push: {}", short(e)))?;
-            done.push(format!("pushed: {}", pushed.target));
-        }
-        if let Some((forge, p)) = &self.pr {
-            let new = NewPr {
-                title: self.pr_title(key),
-                body: self.filled(&p.body, key),
-                head: sync::current_branch(&self.root).unwrap_or_default(),
-                ..p.clone()
-            };
-            match forge::create(forge, &self.root, &new) {
-                Ok(made) => done.push(format!("pull request: {}", made.url)),
-                Err(e) if e.problem == Problem::AlreadyExists => done.push(format!(
-                    "pull request: it already had one {}",
-                    e.url().unwrap_or_default()
-                )),
-                Err(e) => return Err(format!("pull request: {}", short(e))),
+            AiStep::Branch => {
+                let key = so_far.key.as_deref();
+                let Some(name) = self.branch_name(key.unwrap_or_default()) else {
+                    return Ok(());
+                };
+                write::create_branch(&self.root, &name, None, true)
+                    .map_err(|e| format!("branch {name}: {}", short(e)))?;
+                done.push(format!("branch: {name}"));
+                // Work started: the card shows it. Not worth stopping for.
+                if let (Some(c), Some(key)) = (&self.card, key)
+                    && let Ok(moves) = c.login.moves(key)
+                    && let Some(m) = moves.iter().find(|m| m.stage == Stage::Doing)
+                    && c.login.apply_move(key, &m.id).is_ok()
+                {
+                    done.push(format!("card moved to: {}", m.status));
+                }
+            }
+            AiStep::Commit => {
+                let Some(c) = &self.commit else { return Ok(()) };
+                if !c.staged {
+                    write::stage(&self.root, &c.files)
+                        .map_err(|e| format!("stage: {}", short(e)))?;
+                }
+                let message = self.filled(&c.message, so_far.key.as_deref());
+                write::commit(&self.root, &message, false)
+                    .map_err(|e| format!("commit: {}", short(e)))?;
+                let id = head(&self.root);
+                done.push(format!(
+                    "commit: {} ({} files)",
+                    id.get(..7).unwrap_or(&id),
+                    c.files.len()
+                ));
+                if !c.skipped.is_empty() {
+                    done.push(format!(
+                        "left out, may hold secrets: {}",
+                        c.skipped.join(", ")
+                    ));
+                }
+            }
+            AiStep::Push => {
+                let pushed = match &self.push {
+                    Some(Some(remote)) => {
+                        sync::publish(&self.root, &self.logins, remote, &|_: &str| {})
+                    }
+                    Some(None) => sync::push(&self.root, &self.logins, &|_: &str| {}),
+                    None => return Ok(()),
+                };
+                let pushed = pushed.map_err(|e| format!("push: {}", short(e)))?;
+                done.push(format!("pushed: {}", pushed.target));
+            }
+            AiStep::Pr => {
+                let Some((forge, p)) = &self.pr else {
+                    return Ok(());
+                };
+                let key = so_far.key.as_deref();
+                let new = NewPr {
+                    title: self.pr_title(key),
+                    body: self.filled(&p.body, key),
+                    head: sync::current_branch(&self.root).unwrap_or_default(),
+                    ..p.clone()
+                };
+                match forge::create(forge, &self.root, &new) {
+                    Ok(made) => done.push(format!("pull request: {}", made.url)),
+                    Err(e) if e.problem == Problem::AlreadyExists => done.push(format!(
+                        "pull request: it already had one {}",
+                        e.url().unwrap_or_default()
+                    )),
+                    Err(e) => return Err(format!("pull request: {}", short(e))),
+                }
             }
         }
         Ok(())
+    }
+}
+
+/// How far a plan went.
+pub struct Progress {
+    pub left: Vec<AiStep>,
+    /// A line for each thing done.
+    pub done: Vec<String>,
+    /// The new card's key.
+    key: Option<String>,
+    /// The branch and commit it was left at.
+    at: (Option<String>, String),
+}
+
+impl Progress {
+    /// The answer when it goes no further, and why.
+    pub fn stopped(&self, why: &str) -> String {
+        if self.done.is_empty() {
+            return format!("{why}\nNothing was done.");
+        }
+        format!(
+            "{why}\nAlready done, do not repeat it (call again without those parts):\n{}",
+            self.done.join("\n")
+        )
     }
 }
 
@@ -744,6 +887,10 @@ mod tests {
 
     fn put(repo: &Path, name: &str, text: &str) {
         std::fs::write(repo.join(name), text).unwrap();
+    }
+
+    fn all(p: &Plan) -> Result<String, String> {
+        p.run(&mut p.start(), &AiStep::ALL)
     }
 
     fn fails(repo: &Path, args: Value) -> String {
@@ -794,12 +941,12 @@ mod tests {
         put(&repo, ".env", "KEY=1\n");
         let args = json!({ "branch": "fix/a", "message": "Change a\n\nWhy." });
         let p = plan(&repo, &args, &Settings::default()).unwrap();
-        let shown = p.describe();
+        let shown = p.describe(&p.start());
         assert_eq!(shown["branch"], json!({ "name": "fix/a", "from": "main" }));
         assert_eq!(shown["commit"]["files"], json!([["M", "a.txt"]]));
         assert_eq!(shown["commit"]["skipped"], json!([".env"]));
         assert_eq!(shown["push"], "origin/fix/a");
-        let said = p.run().unwrap();
+        let said = all(&p).unwrap();
         assert!(
             said.contains("branch: fix/a") && said.contains("pushed: origin/fix/a"),
             "{said}"
@@ -819,7 +966,7 @@ mod tests {
             &json!({ "message": "B", "files": ["b.txt"], "push": false }),
             &Settings::default(),
         );
-        p.unwrap().run().unwrap();
+        all(&p.unwrap()).unwrap();
         assert_eq!(read::changes(&repo).unwrap()[0].path, "a.txt");
         assert!(fails(&repo, json!({ "message": "x", "files": ["nope"] })).contains("nope"));
         put(&repo, "c.txt", "c\n");
@@ -845,7 +992,7 @@ mod tests {
         put(&repo, "a.txt", "two\n");
         let p = plan(&repo, &json!({ "message": "x" }), &Settings::default()).unwrap();
         write::run(&repo, &["switch", "-q", "-c", "other"]).unwrap();
-        let e = p.run().unwrap_err();
+        let e = all(&p).unwrap_err();
         assert!(
             e.contains("changed while") && e.contains("Nothing was done"),
             "{e}"
@@ -863,11 +1010,73 @@ mod tests {
         )
         .unwrap();
         write::run(&repo, &["remote", "set-url", "origin", "../gone.git"]).unwrap();
-        let e = p.run().unwrap_err();
+        let e = all(&p).unwrap_err();
         assert!(
             e.starts_with("push:") && e.contains("do not repeat") && e.contains("branch: b"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn alone_only_what_was_chosen_and_nothing_delicate() {
+        use AiStep::*;
+        let (_f, repo) = sample("alone");
+        let mut s = Settings::default();
+        let free = |s: &Settings, args: Value| plan(&repo, &args, s).unwrap().free(s);
+        put(&repo, "a.txt", "two\n");
+        let fine = json!({ "branch": "b", "message": "x" });
+        s.set_ai_step(None, Branch, true);
+        assert!(free(&s, fine.clone()).is_empty(), "Rumbo never was here");
+        s.add_recent(repo.clone());
+        assert_eq!(free(&s, fine.clone()), [Branch]);
+        s.set_ai_step(None, Push, true);
+        assert_eq!(free(&s, fine.clone()), [Branch], "not past the commit");
+        s.set_ai_step(Some(&repo), Commit, true);
+        assert_eq!(free(&s, fine.clone()), [Branch, Commit, Push]);
+        assert!(free(&s, json!({ "message": "x" })).is_empty(), "into main");
+        assert!(free(&s, json!({ "message": "x", "push": false })).is_empty());
+        put(&repo, ".env", "KEY=1\n");
+        assert!(free(&s, fine.clone()).is_empty(), "a secret left out");
+        let named = json!({ "branch": "b", "message": "x", "files": [".env"] });
+        assert!(free(&s, named).is_empty(), "a secret named");
+        std::fs::remove_file(repo.join(".env")).unwrap();
+        // Another name here, but it goes to the remote's main.
+        let track = ["switch", "-q", "-c", "work", "--track", "origin/main"];
+        write::run(&repo, &track).unwrap();
+        assert!(free(&s, json!({ "message": "x" })).is_empty());
+        for step in [Branch, Commit, Push] {
+            s.set_ai_step(Some(&repo), step, false);
+        }
+        assert!(free(&s, fine).is_empty(), "its own choice wins");
+    }
+
+    #[test]
+    fn some_steps_alone_and_the_rest_after_asking() {
+        let (_f, repo) = sample("parts");
+        put(&repo, "a.txt", "two\n");
+        let args = json!({ "branch": "b", "message": "x" });
+        let p = plan(&repo, &args, &Settings::default()).unwrap();
+        let mut so_far = p.start();
+        p.run(&mut so_far, &[AiStep::Branch, AiStep::Commit])
+            .unwrap();
+        assert_eq!(so_far.left, [AiStep::Push]);
+        let shown = p.describe(&so_far);
+        assert!(shown["branch"].is_null() && shown["commit"].is_null());
+        assert_eq!(shown["push"], "origin/b");
+        assert_eq!(shown["done"][0], "branch: b");
+        assert!(so_far.stopped("No.").contains("do not repeat"));
+        let said = p.run(&mut so_far, &AiStep::ALL).unwrap();
+        assert!(
+            said.contains("branch: b") && said.contains("pushed: origin/b"),
+            "{said}"
+        );
+        // Nothing left to push: it does not hold back what comes after.
+        let mut s = Settings::default();
+        s.set_ai_step(Some(&repo), AiStep::Branch, true);
+        let mut p = plan(&repo, &json!({ "branch": "c" }), &s).unwrap();
+        assert_eq!(p.free(&s), [AiStep::Branch]);
+        p.pushed = true;
+        assert_eq!(p.free(&s), [AiStep::Branch, AiStep::Push]);
     }
 
     #[test]

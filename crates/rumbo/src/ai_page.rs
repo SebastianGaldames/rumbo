@@ -2,13 +2,21 @@
 //! to Rumbo (see `mcp`). Rumbo only shows what to run or paste: it never
 //! changes another program's settings.
 
+use std::path::PathBuf;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme as _, IconName, IndexPath, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use rumbo_config::AiStep;
+
+use crate::jira_link::{folder_name, place_in, project_folders};
 use crate::mcp::SERVE;
 use crate::ops::notify_ok;
-use crate::state::t;
+use crate::state::{settings, t, update_settings};
 
 /// The program an AI has to start: the AppImage itself, not the copy it
 /// unpacks for this run.
@@ -79,33 +87,285 @@ fn block(id: &'static str, title: &str, how: String, code: String, cx: &App) -> 
         )
 }
 
-pub fn body(cx: &App) -> Div {
-    let program = program();
-    let muted_fg = cx.theme().muted_foreground;
-    let text = |id: &str| div().text_sm().text_color(muted_fg).child(t(cx, id));
-    v_flex()
-        .gap_6()
+/// A folder to choose, or every one (`None`).
+#[derive(Clone)]
+pub struct Place {
+    path: Option<PathBuf>,
+    name: SharedString,
+}
+
+impl SelectItem for Place {
+    type Value = Option<PathBuf>;
+
+    fn title(&self) -> SharedString {
+        self.name.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.path
+    }
+}
+
+type Places = SearchableVec<Place>;
+
+/// Every folder first, then those opened in Rumbo.
+fn places(cx: &App) -> Vec<Place> {
+    let s = settings(cx);
+    let mut list = project_folders(s);
+    // Repositories opened without a folder, and any with its own choice.
+    let groups = s.session.iter().flat_map(|o| &o.groups);
+    let loose = groups.flat_map(|g| &g.listed).map(|r| place_in(s, r));
+    let own = s.ai_places.iter().map(|p| &p.place);
+    for (place, name) in loose.chain(own.map(|p| (p.clone(), folder_name(p)))) {
+        if !list.iter().any(|(p, _)| *p == place) {
+            list.push((place, name));
+        }
+    }
+    let same = |name: &str| list.iter().filter(|(_, n)| n == name).count() > 1;
+    let folders = list.iter().map(|(path, name)| Place {
+        path: Some(path.clone()),
+        // Two with the same name: where each one is.
+        name: match path.parent().filter(|_| same(name)) {
+            Some(parent) => format!("{name} ({})", parent.display()).into(),
+            None => name.clone().into(),
+        },
+    });
+    let all = Place {
+        path: None,
+        name: t(cx, "ai-auto-all").into(),
+    };
+    std::iter::once(all).chain(folders).collect()
+}
+
+fn step_text(step: AiStep) -> (&'static str, &'static str) {
+    match step {
+        AiStep::Card => ("ai-step-card", "ai-step-card-what"),
+        AiStep::Branch => ("ai-step-branch", "ai-step-branch-what"),
+        AiStep::Commit => ("ai-step-commit", "ai-step-commit-what"),
+        AiStep::Push => ("ai-step-push", "ai-step-push-what"),
+        AiStep::Pr => ("ai-step-pr", "ai-step-pr-what"),
+    }
+}
+
+/// "Your AI": how to connect it, and what it may do without asking.
+pub struct AiPage {
+    folder: Entity<SelectState<Places>>,
+    /// The folder shown, or every one.
+    place: Option<PathBuf>,
+}
+
+impl AiPage {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let folder = cx.new(|cx| {
+            let list = SearchableVec::new(places(cx));
+            SelectState::new(list, Some(IndexPath::new(0)), window, cx).searchable(true)
+        });
+        cx.subscribe(&folder, |this, _, e: &SelectEvent<Places>, cx| {
+            let SelectEvent::Confirm(place) = e;
+            this.place = place.clone().flatten();
+            cx.notify();
+        })
+        .detach();
+        Self {
+            folder,
+            place: None,
+        }
+    }
+
+    /// The section is shown again: folders may have been opened since.
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go(self.place.clone(), window, cx);
+    }
+
+    fn go(&mut self, place: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let list = places(cx);
+        let found = list.iter().any(|p| p.path == place);
+        self.place = place.filter(|_| found);
+        let place = self.place.clone();
+        self.folder.update(cx, |f, cx| {
+            f.set_items(SearchableVec::new(list), window, cx);
+            f.set_selected_value(&place, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn set(&mut self, step: AiStep, on: bool, cx: &mut Context<Self>) {
+        let place = self.place.clone();
+        update_settings(cx, |s| s.set_ai_step(place.as_deref(), step, on));
+        cx.notify();
+    }
+
+    fn row(&self, step: AiStep, on: bool, cx: &mut Context<Self>) -> Div {
+        let muted_fg = cx.theme().muted_foreground;
+        let (name, what) = step_text(step);
+        h_flex()
+            .px_4()
+            .py_2p5()
+            .gap_3()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().child(t(cx, name)))
+                    .child(div().text_xs().text_color(muted_fg).child(t(cx, what))),
+            )
+            .child(
+                Switch::new(name)
+                    .checked(on)
+                    .accessibility_label(t(cx, name))
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| this.set(step, *on, cx))),
+            )
+    }
+
+    /// The switches of the folder chosen above them, or of every folder.
+    fn automatic(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (muted_fg, border, card) = (theme.muted_foreground, theme.border, theme.sidebar);
+        let s = settings(cx);
+        let own = self.place.as_ref().map(|p| s.ai_own(p).is_some());
+        let on = match &self.place {
+            Some(p) => s.ai_steps(p).to_vec(),
+            None => s.ai_alone.clone(),
+        };
+        let text = |id: &str| div().text_sm().text_color(muted_fg).child(t(cx, id));
+        let head = v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t(cx, "ai-auto")),
+            )
+            .child(text("ai-auto-about"))
+            .child(text("ai-auto-except"));
+        let small = |id: &str| div().text_xs().text_color(muted_fg).child(t(cx, id));
+        let which = match own {
+            None => small("ai-auto-all-about"),
+            Some(true) => small("ai-auto-own"),
+            Some(false) => small("ai-auto-follows"),
+        };
+        let title = |id: &str| small(id).px_4().pt_3().font_weight(FontWeight::SEMIBOLD);
+        let (here, online) = (title("ai-auto-here"), title("ai-auto-online"));
+        let mut rows = |steps: &[AiStep]| -> Vec<Div> {
+            let rows = steps.iter();
+            rows.map(|s| self.row(*s, on.contains(s), cx)).collect()
+        };
+        let here_rows = rows(&[AiStep::Branch, AiStep::Commit]);
+        let online_rows = rows(&[AiStep::Card, AiStep::Push, AiStep::Pr]);
+        head.child(
+            Select::new(&self.folder)
+                .small()
+                .accessibility_label(t(cx, "ai-auto-folder"))
+                .search_placeholder(t(cx, "ai-auto-search")),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .min_h(px(24.0))
+                .child(which.flex_1().min_w_0())
+                .when(own == Some(true), |d| {
+                    d.child(
+                        Button::new("ai-auto-follow")
+                            .outline()
+                            .xsmall()
+                            .label(t(cx, "ai-auto-follow"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(p) = this.place.clone() {
+                                    update_settings(cx, |s| s.follow_ai_alone(&p));
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                }),
+        )
         .child(
             v_flex()
-                .gap_2()
-                .child(text("ai-about"))
-                .child(text("ai-about-approve")),
+                .rounded_lg()
+                .border_1()
+                .border_color(border)
+                .bg(card)
+                .overflow_hidden()
+                .child(here)
+                .children(here_rows)
+                .child(div().mt_1().h(px(1.0)).bg(border))
+                .child(online)
+                .children(online_rows)
+                .pb_1(),
         )
-        .child(block(
-            "copy-claude",
-            "Claude Code",
-            t(cx, "ai-how-claude"),
-            claude_command(&program),
-            cx,
-        ))
-        .child(block(
-            "copy-codex",
-            "Codex",
-            t(cx, "ai-how-codex"),
-            codex_settings(&program),
-            cx,
-        ))
-        .child(text("ai-tip"))
+        .children(self.others(cx))
+    }
+
+    /// The folders with a choice of their own, to find them among many.
+    fn others(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let own: Vec<PathBuf> = settings(cx)
+            .ai_places
+            .iter()
+            .map(|p| p.place.clone())
+            .filter(|p| Some(p) != self.place.as_ref())
+            .collect();
+        if own.is_empty() {
+            return None;
+        }
+        let names = places(cx);
+        let buttons = own.into_iter().enumerate().filter_map(|(i, path)| {
+            let place = names.iter().find(|p| p.path.as_ref() == Some(&path))?;
+            Some(
+                Button::new(("ai-own", i))
+                    .outline()
+                    .xsmall()
+                    .label(place.name.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.go(Some(path.clone()), window, cx)
+                    })),
+            )
+        });
+        let buttons: Vec<_> = buttons.collect();
+        Some(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t(cx, "ai-auto-others")),
+                )
+                .children(buttons),
+        )
+    }
+}
+
+impl Render for AiPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let program = program();
+        let muted_fg = cx.theme().muted_foreground;
+        let automatic = self.automatic(cx);
+        let text = |id: &str| div().text_sm().text_color(muted_fg).child(t(cx, id));
+        v_flex()
+            .gap_6()
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(text("ai-about"))
+                    .child(text("ai-about-approve")),
+            )
+            .child(block(
+                "copy-claude",
+                "Claude Code",
+                t(cx, "ai-how-claude"),
+                claude_command(&program),
+                cx,
+            ))
+            .child(block(
+                "copy-codex",
+                "Codex",
+                t(cx, "ai-how-codex"),
+                codex_settings(&program),
+                cx,
+            ))
+            .child(text("ai-tip"))
+            .child(automatic)
+    }
 }
 
 #[cfg(test)]

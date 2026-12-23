@@ -4,7 +4,7 @@
 //! `yes` or nothing. No key approves: a window that comes up while the
 //! person types must not take their Enter for a yes.
 
-use std::io::{BufRead as _, Read as _, Write as _};
+use std::io::{Read as _, Write as _};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
@@ -24,9 +24,7 @@ const MAX_FILES: usize = 200;
 /// Reads the plan. When the server goes away the input ends, and so does
 /// this process.
 pub fn read_plan() -> Option<Value> {
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line).ok()?;
-    let plan = serde_json::from_str(&line).ok()?;
+    let plan = super::read_line()?;
     std::thread::spawn(|| {
         let _ = std::io::stdin().lock().read_to_end(&mut Vec::new());
         std::process::exit(0);
@@ -109,6 +107,17 @@ impl Approval {
         let muted_fg = cx.theme().muted_foreground;
         let note = |s: String| div().ml_6().text_xs().text_color(muted_fg).child(s);
         let mut out = Vec::new();
+        let done: Vec<Div> = p["done"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|line| note(super::notice::words(super::notice::split_link(line).0, cx)))
+            .collect();
+        if !done.is_empty() {
+            let icon = Icon::new(IconName::Check);
+            out.push(Self::step(icon, t(cx, "ai-already"), cx).children(done));
+        }
         let c = &p["card"];
         if c.is_object() {
             let title = ta(
@@ -217,6 +226,8 @@ impl Approval {
 impl Render for Approval {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let steps = self.steps(cx);
+        let started = self.plan["done"].as_array().is_some_and(|d| !d.is_empty());
+        let note = if started { "ai-note-rest" } else { "ai-note" };
         let theme = cx.theme();
         let (bg, fg, muted_fg, border) = (
             theme.background,
@@ -251,7 +262,7 @@ impl Render for Approval {
                                         [("repo", text(&self.plan["repo"]).into())],
                                     )),
                             )
-                            .child(div().text_xs().text_color(muted_fg).child(t(cx, "ai-note"))),
+                            .child(div().text_xs().text_color(muted_fg).child(t(cx, note))),
                     ),
             )
             .child(
