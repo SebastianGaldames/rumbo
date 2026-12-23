@@ -6,6 +6,8 @@
 //!   the color tells whose commits they are, and changes at each branch's tip.
 //! - Visible branches get colors that do not repeat (while the palette
 //!   lasts), and a branch keeps its color while it exists ([`assign_colors`]).
+//! - A merged branch keeps a color of its own after it is deleted: the merge
+//!   tells its name ([`merged_name`]).
 //! - By default only local branches are drawn; [`Options::show_all`] adds
 //!   remote branches and tags.
 //! - Commits of branches already merged into the base are dimmed.
@@ -47,6 +49,24 @@ pub fn branch_of(r: &Ref) -> Option<&str> {
         RefKind::Remote => Some(r.name.split_once('/').map_or(r.name.as_str(), |(_, b)| b)),
         RefKind::Tag => None,
     }
+}
+
+/// The branch a merge brought in, from the message the forges and git write.
+/// `None` for any other message, or when it brought several.
+pub fn merged_name(subject: &str) -> Option<&str> {
+    let name = if let Some(rest) = subject.strip_prefix("Merge pull request #") {
+        // "12 from owner/feat/x"
+        let from = rest.split_once(" from ")?.1;
+        from.split_whitespace().next()?.split_once('/')?.1
+    } else if let Some(rest) = subject.strip_prefix("Merge branch '") {
+        rest.split_once('\'')?.0
+    } else if let Some(rest) = subject.strip_prefix("Merge remote-tracking branch '") {
+        rest.split_once('\'')?.0.split_once('/')?.1
+    } else {
+        // Bitbucket: "Merged in feat/x (pull request #12)"
+        subject.strip_prefix("Merged in ")?.split_once(" (")?.0
+    };
+    (!name.is_empty()).then_some(name)
 }
 
 /// Gives each visible branch a color.
@@ -272,15 +292,27 @@ impl Graph {
         for (tip, _, name) in by_tip {
             claim_order.push((tip, intern(name, &mut names)));
         }
+        // Names from here on are of branches that no longer exist.
+        let real = names.len() as u32;
+        let mut merges: Vec<(u32, u32)> = Vec::new(); // (tip, name)
+        for c in (0..n).filter(|&c| visible[c] && parents[c].len() == 2) {
+            let tip = parents[c][1];
+            if let Some(name) = merged_name(&commits[c].subject)
+                && Some(name) != base.as_deref()
+                && !on_base[tip as usize]
+            {
+                merges.push((tip, intern(name, &mut names)));
+            }
+        }
         // The branch each tip belongs to. Commits below a branch's tip are
         // that branch's, not of the ones made on top of it.
         let mut tip_of = vec![NONE; n];
-        for &(tip, name) in &claim_order {
+        for &(tip, name) in claim_order.iter().chain(&merges) {
             if visible[tip as usize] && tip_of[tip as usize] == NONE {
                 tip_of[tip as usize] = name;
             }
         }
-        for &(tip, name) in &claim_order {
+        let mut claim = |tip: u32, name: u32| {
             let mut cursor = Some(tip);
             while let Some(c) = cursor {
                 if owner[c as usize] != NONE || !visible[c as usize] {
@@ -291,6 +323,18 @@ impl Graph {
                 }
                 owner[c as usize] = name;
                 cursor = parents[c as usize].first().copied();
+            }
+            owner[tip as usize] == name
+        };
+        for &(tip, name) in claim_order.iter().chain(&merges) {
+            claim(tip, name);
+        }
+        // Merged with a message that names no branch: a line of its own too.
+        for c in (0..n).filter(|&c| visible[c]) {
+            for &tip in parents[c].iter().skip(1) {
+                if tip_of[tip as usize] == NONE && claim(tip, names.len() as u32) {
+                    names.push(commits[tip as usize].id.clone());
+                }
             }
         }
 
@@ -314,25 +358,36 @@ impl Graph {
             .filter(|(_, name)| shown[*name as usize] && seen.insert(*name))
             .map(|(_, name)| names[*name as usize].as_str())
             .collect();
-        let existing: Vec<&str> = names.iter().map(String::as_str).collect();
+        let existing: Vec<&str> = names[..real as usize].iter().map(String::as_str).collect();
         let mut touching: Vec<(&str, &str)> = Vec::new();
+        let mut beside: HashMap<u32, Vec<u32>> = HashMap::new();
         for c in (0..n).filter(|&c| visible[c] && owner[c] != NONE) {
             if let Some(&p) = parents[c].first()
                 && owner[p as usize] != NONE
                 && owner[p as usize] != owner[c]
             {
-                let name = |c: usize| names[owner[c] as usize].as_str();
-                touching.push((name(c), name(p as usize)));
+                let (a, b) = (owner[c], owner[p as usize]);
+                beside.entry(a).or_default().push(b);
+                beside.entry(b).or_default().push(a);
+                if a < real && b < real {
+                    touching.push((&names[a as usize], &names[b as usize]));
+                }
             }
         }
-        let colors = assign_colors(
+        // A merge's line also touches the branch it goes into.
+        for c in (0..n).filter(|&c| visible[c] && owner[c] != NONE) {
+            for &p in parents[c].iter().skip(1) {
+                beside.entry(owner[p as usize]).or_default().push(owner[c]);
+            }
+        }
+        let mut colors = assign_colors(
             &options.colors,
             &existing,
             &visible_names,
             &touching,
             base.as_deref(),
         );
-        let slot_of_name: Vec<Slot> = names
+        let mut slot_of_name: Vec<Slot> = names
             .iter()
             .map(|name| {
                 if Some(name) == base.as_ref() {
@@ -342,6 +397,44 @@ impl Graph {
                 }
             })
             .collect();
+        // Deleted branches, oldest first so a new merge changes no color: the
+        // one they had, or one from their name, but never that of a line they
+        // touch or of the ones merged just before. Only the ones that had a
+        // color are saved, so a long history does not fill the settings.
+        let mut last: Vec<Slot> = Vec::new();
+        for c in (0..n).rev() {
+            let id = owner[c];
+            if id == NONE || id < real || slot_of_name[id as usize] != Slot::Unknown {
+                continue;
+            }
+            let name = &names[id as usize];
+            let near: Vec<Slot> = beside
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .filter_map(|&b| slot_of_name.get(b as usize).copied())
+                .collect();
+            let saved = options.colors.get(name).copied();
+            let first = saved.filter(|&c| c < PALETTE_LEN).unwrap_or_else(|| {
+                let sum = |h: usize, b: u8| h.wrapping_mul(31).wrapping_add(b as usize);
+                name.bytes().fold(0, sum) % PALETTE_LEN
+            });
+            let color = (0..PALETTE_LEN)
+                .map(|i| (first + i) % PALETTE_LEN)
+                .min_by_key(|&c| {
+                    let c = Slot::Branch(c);
+                    (near.contains(&c), saved.is_none() && last.contains(&c))
+                })
+                .unwrap_or(first);
+            slot_of_name[id as usize] = Slot::Branch(color);
+            last.push(Slot::Branch(color));
+            if last.len() > 4 {
+                last.remove(0);
+            }
+            if saved.is_some() {
+                colors.insert(name.clone(), color);
+            }
+        }
         let slot_of = |c: u32| match owner[c as usize] {
             NONE => Slot::Unknown,
             name => slot_of_name[name as usize],
@@ -474,7 +567,7 @@ impl Graph {
             let own = owner[ci];
             let dimmed = !on_base[ci]
                 && Some(own) != current_id
-                && (merged_id.contains(&own) || (own == NONE && from_base[ci]));
+                && (merged_id.contains(&own) || ((own == NONE || own >= real) && from_base[ci]));
             rows.push(Row {
                 lane,
                 slot,
@@ -796,6 +889,99 @@ mod tests {
         assert_eq!(g.rows[2].outgoing, [(1, two)]);
         assert_eq!(g.rows[3].incoming, [(1, two)]);
         assert_eq!(g.lanes_used, 2);
+    }
+
+    #[test]
+    fn deleted_branches_keep_a_color_of_their_own() {
+        // one - two - three, merged one by one into develop and deleted;
+        // "extra" was made on top of two and still exists.
+        let mut r = repo(
+            &[
+                ("m3", &["m2", "t"]),
+                ("m2", &["m1", "w"]),
+                ("m1", &["a", "o"]),
+                ("t", &["w"]),
+                ("e", &["w"]),
+                ("w", &["o"]),
+                ("o", &["a"]),
+                ("a", &[]),
+            ],
+            &[
+                ("main", Local, "a"),
+                ("develop", Local, "m3"),
+                ("extra", Local, "e"),
+            ],
+            "develop",
+        );
+        r.commits[0].subject = "Something else".into();
+        r.commits[1].subject = "Merge pull request #2 from me/feat/two".into();
+        r.commits[2].subject = "Merge branch 'one' into develop".into();
+        let g = graph(&r);
+        let slots: Vec<Slot> = g.rows.iter().map(|r| r.slot).collect();
+        let (three, extra, two, one) = (slots[3], slots[4], slots[5], slots[6]);
+        assert_eq!(extra, g.slot(Some("extra")));
+        assert!(![three, two, one].contains(&Slot::Unknown));
+        for (a, b) in [(three, two), (extra, two), (two, one), (three, one)] {
+            assert_ne!(a, b);
+        }
+        assert!(![three, two, one].contains(&g.slot(Some("develop"))));
+        // The line of each merge has its branch's color.
+        assert_eq!(g.rows[1].outgoing[1].1, two);
+        assert_eq!(g.rows[2].outgoing[1].1, one);
+        // Only what had a color before is saved.
+        assert_eq!(g.colors.len(), 2);
+        let had = |c| [("feat/two".to_string(), c)].into_iter().collect();
+        let free = (0..PALETTE_LEN)
+            .rev()
+            .find(|&c| !slots.contains(&Slot::Branch(c)));
+        let colors: BTreeMap<String, usize> = had(free.unwrap());
+        let g = Graph::new(
+            &r,
+            &Options {
+                colors: colors.clone(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(g.rows[5].slot, Slot::Branch(free.unwrap()));
+        assert_eq!(g.colors.get("feat/two"), colors.get("feat/two"));
+    }
+
+    #[test]
+    fn merging_a_living_branch_does_not_cut_it() {
+        // develop was merged into "mine" and went on.
+        let mut r = repo(
+            &[
+                ("d2", &["d1"]),
+                ("x", &["a", "d1"]),
+                ("d1", &["a"]),
+                ("a", &[]),
+            ],
+            &[
+                ("main", Local, "a"),
+                ("develop", Local, "d2"),
+                ("mine", Local, "x"),
+            ],
+            "mine",
+        );
+        for subject in ["Merge branch 'develop' into mine", "Bring it in"] {
+            r.commits[1].subject = subject.into();
+            let g = graph(&r);
+            assert_eq!(g.rows[2].slot, g.slot(Some("develop")), "{subject}");
+        }
+    }
+
+    #[test]
+    fn reads_the_branch_of_a_merge() {
+        for (subject, name) in [
+            ("Merge pull request #1 from me/fix/KAN-5", Some("fix/KAN-5")),
+            ("Merge branch 'feat/x' into 'main'", Some("feat/x")),
+            ("Merge remote-tracking branch 'origin/x'", Some("x")),
+            ("Merged in feat/x (pull request #3)", Some("feat/x")),
+            ("Merge branches 'a' and 'b'", None),
+            ("Merge the two lists", None),
+        ] {
+            assert_eq!(merged_name(subject), name, "{subject}");
+        }
     }
 
     #[test]

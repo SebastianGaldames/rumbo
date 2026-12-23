@@ -695,6 +695,16 @@ impl RepoView {
         if refs_changed && self.panel_open && self.right == Right::Compare {
             self.compare_panel.update(cx, |p, cx| p.refresh(cx));
         }
+        let on_remote = |s: &RepoSnapshot| {
+            let remote = s.refs.iter().filter(|r| r.kind == RefKind::Remote);
+            remote.cloned().collect::<Vec<Ref>>()
+        };
+        if refs_changed
+            && let Some(l) = &self.loaded
+            && on_remote(&l.snap) != on_remote(&snap)
+        {
+            self.remote_moved(cx);
+        }
         self.changes = Rc::new(snap.changes.clone());
         self.work = Rc::new(snap.work.clone());
         let recent = recent_branches(&snap);
@@ -2555,7 +2565,7 @@ impl RepoView {
 
         // Pull requests (only fetched once the section is opened).
         let pr_count = match &self.prs.status {
-            pr_ops::PrStatus::Ready(list) => Some(list.len()),
+            pr_ops::PrStatus::Ready(list) if !self.prs.old => Some(list.len()),
             _ => None,
         };
         col = col.child(self.section_header(
