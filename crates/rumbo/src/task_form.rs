@@ -215,7 +215,7 @@ impl TaskForm {
         });
         let (ok, cancel) = (t(cx, "task-create"), t(cx, "cancel"));
         let first = Cell::new(true);
-        window.open_alert_dialog(cx, move |alert, window, cx| {
+        crate::glass::open_alert(window, cx, move |alert, window, cx| {
             if first.replace(false) {
                 let input = form.read(cx).title.clone();
                 input.update(cx, |s, cx| s.focus(window, cx));

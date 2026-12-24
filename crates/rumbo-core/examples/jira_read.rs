@@ -19,6 +19,9 @@ fn main() {
         Ok(cards) => println!("my cards: {}", cards.len()),
         Err(e) => println!("my cards failed: {e}"),
     }
+    for p in &login.projects {
+        println!("last number of {p}: {:?}", login.last_number(p));
+    }
     let boards = match login.boards() {
         Ok(b) => b,
         Err(e) => return println!("boards failed: {e}"),
