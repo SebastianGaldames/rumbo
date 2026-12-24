@@ -663,7 +663,7 @@ impl Render for DetailPanel {
         let border = theme.border;
         let mut panel = v_flex()
             .size_full()
-            .bg(bg)
+            .bg(crate::glass::surface(bg, cx))
             .track_focus(&self.focus)
             .child(self.render_header(cx));
         match self.content.clone() {
@@ -675,7 +675,7 @@ impl Render for DetailPanel {
                 // Large: commit and files on the left, the diff on the right.
                 return h_flex()
                     .size_full()
-                    .bg(bg)
+                    .bg(crate::glass::surface(bg, cx))
                     .track_focus(&self.focus)
                     .child(
                         v_flex()

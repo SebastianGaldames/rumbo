@@ -763,7 +763,7 @@ impl Render for PrPanel {
         let pr = self.summary.clone();
         let mut panel = v_flex()
             .size_full()
-            .bg(bg)
+            .bg(crate::glass::surface(bg, cx))
             .track_focus(&self.focus)
             .child(self.render_header(pr.as_ref(), cx));
         if let Some(pr) = &pr {

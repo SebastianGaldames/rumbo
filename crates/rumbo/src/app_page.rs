@@ -244,7 +244,7 @@ impl Render for AppPage {
             .h_full()
             .p_2()
             .gap_0p5()
-            .bg(sidebar)
+            .bg(crate::glass::surface(sidebar, cx))
             .border_r_1()
             .border_color(border)
             .child(
@@ -310,7 +310,7 @@ impl Render for AppPage {
                 }
             }))
             .size_full()
-            .bg(bg)
+            .bg(crate::glass::surface(bg, cx))
             .child(nav)
             .child(
                 div()

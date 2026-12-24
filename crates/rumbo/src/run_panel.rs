@@ -81,7 +81,7 @@ pub fn span(seconds: u64) -> String {
 }
 
 /// How long something took, or has been going.
-fn took(state: RunState, started: u64, ended: u64) -> Option<String> {
+pub fn took(state: RunState, started: u64, ended: u64) -> Option<String> {
     let end = match state {
         RunState::Running => now(),
         RunState::Queued | RunState::Skipped => return None,
@@ -430,7 +430,7 @@ impl RunPanel {
                         .rounded_md()
                         .border_1()
                         .border_color(border)
-                        .bg(theme.sidebar)
+                        .bg(crate::glass::reading(theme.sidebar, cx))
                         .font_family(theme.mono_font_family.clone())
                         .children(
                             text.lines()
@@ -465,7 +465,7 @@ impl Render for RunPanel {
             theme.muted_foreground,
             theme.danger,
         );
-        let mut panel = v_flex().size_full().bg(bg);
+        let mut panel = v_flex().size_full().bg(crate::glass::surface(bg, cx));
         if let Some(run) = &self.run {
             panel = panel.child(self.render_top(run, cx));
         }

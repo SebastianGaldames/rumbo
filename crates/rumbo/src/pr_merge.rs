@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -186,7 +186,7 @@ impl RepoView {
         let weak = cx.entity().downgrade();
         let heading = ta(cx, "pr-edit-title", [("number", number.into())]);
         let (ok, cancel) = (t(cx, "pr-edit-save"), t(cx, "cancel"));
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        crate::glass::open_alert(window, cx, move |alert, _, _| {
             let (weak, t1, b1) = (weak.clone(), title.clone(), body.clone());
             alert
                 .width(px(600.0))
@@ -227,7 +227,7 @@ impl RepoView {
         let (ok, cancel) = (t(cx, "pr-merge"), t(cx, "cancel"));
         let form = MergeForm::new(detail.clone(), forge, self.path.clone(), cx);
         let weak = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        crate::glass::open_alert(window, cx, move |alert, _, _| {
             let (form_ok, weak, detail) = (form.clone(), weak.clone(), detail.clone());
             alert
                 .width(px(520.0))

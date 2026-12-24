@@ -430,7 +430,7 @@ impl ConflictsPanel {
         let (save, cancel) = (t(cx, "save"), t(cx, "cancel"));
         let weak = cx.entity().downgrade();
         let first = std::cell::Cell::new(true);
-        w.open_dialog(cx, move |dialog, w, cx| {
+        crate::glass::open_dialog(w, cx, move |dialog, w, cx| {
             if first.replace(false) {
                 editor.update(cx, |s, cx| s.focus(w, cx));
             }
@@ -840,7 +840,7 @@ impl ConflictsPanel {
             .rounded_lg()
             .border_1()
             .border_color(if current { accent_border } else { border })
-            .bg(bg)
+            .bg(crate::glass::reading(bg, cx))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.current = index;
@@ -1165,7 +1165,7 @@ impl Render for ConflictsPanel {
             );
         v_flex()
             .size_full()
-            .bg(bg)
+            .bg(crate::glass::surface(bg, cx))
             .child(header)
             .child(self.render_file_list(cx))
             .child(

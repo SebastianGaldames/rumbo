@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::smooth::SmoothScroll as _;
@@ -68,7 +68,7 @@ fn open_notices(window: &mut Window, cx: &mut App) {
             .collect(),
     );
     let scroll = UniformListScrollHandle::new();
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::glass::open_dialog(window, cx, move |dialog, window, cx| {
         let mono = cx.theme().mono_font_family.clone();
         let lines = lines.clone();
         let count = lines.len();

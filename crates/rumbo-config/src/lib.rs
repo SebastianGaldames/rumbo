@@ -22,6 +22,14 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// The RON themes: a window of glass, over the light or the dark colors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RonTheme {
+    Glass,
+    DarkGlass,
+}
+
 /// A Jira Cloud site and the email its API token belongs to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,16 +68,33 @@ pub enum AiStep {
     Pr,
     /// Merging them, and deleting the merged branches.
     Merge,
+    Comment,
+    /// Title, description, base, draft or ready.
+    Edit,
+    /// Approving or asking for changes.
+    Review,
+    /// Running the checks that failed again.
+    Rerun,
+    /// Closing without merging, and opening again.
+    Close,
+    /// Deleting the branch of one merged before.
+    Delete,
 }
 
 impl AiStep {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 12] = [
         Self::Card,
         Self::Branch,
         Self::Commit,
         Self::Push,
         Self::Pr,
         Self::Merge,
+        Self::Comment,
+        Self::Edit,
+        Self::Review,
+        Self::Rerun,
+        Self::Close,
+        Self::Delete,
     ];
 }
 
@@ -136,6 +161,18 @@ pub struct Session {
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeChoice,
+    /// A RON theme, used instead of `theme`. Apart from it so that a Rumbo
+    /// from before them still reads the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ron_theme: Option<RonTheme>,
+    /// How solid the glass of the RON themes is, in percent; `None` is
+    /// Rumbo's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glass_opacity: Option<u32>,
+    /// The person turned "Text first" off: glass everywhere, as clear as
+    /// they want.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub glass_free: bool,
     /// Language code such as `en` or `es`; `None` follows the system.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
@@ -166,6 +203,23 @@ pub struct Settings {
     /// Folders (as in `jira_links`) with a choice of their own.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ai_places: Vec<AiPlace>,
+    /// The AI program that suggests commit messages (`claude`, `copilot`,
+    /// `codex`), or `off`; `None` is the first one ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_ai: Option<String>,
+    /// The one their changes go to without asking each time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_ai_unasked: Option<String>,
+    /// The branches and commits it plans are made without asking.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub commit_ai_auto: bool,
+    /// The language (`en`, `es`) an AI writes commits and pull requests in;
+    /// `None` follows the ones there are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_language: Option<String>,
+    /// The same for Jira cards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_language: Option<String>,
     /// Before the steps were apart: read into `ai_places`.
     #[serde(skip_serializing)]
     ai_auto: Vec<PathBuf>,
@@ -191,6 +245,9 @@ pub struct Settings {
     /// Merging a pull request leaves its branch, as chosen last time.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pr_keep_branch: bool,
+    /// The left column of a repository is folded into a strip of icons.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub left_folded: bool,
     /// Width of the graph's branch column, when dragged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph_labels: Option<u32>,
@@ -278,11 +335,14 @@ impl Settings {
         let online = std::mem::take(&mut s.ai_auto_online);
         for place in std::mem::take(&mut s.ai_auto) {
             let steps = match online.contains(&place) {
-                // Merging came later: nobody chose it then.
-                true => AiStep::ALL
-                    .into_iter()
-                    .filter(|s| *s != AiStep::Merge)
-                    .collect(),
+                // The others came later: nobody chose them then.
+                true => vec![
+                    AiStep::Card,
+                    AiStep::Branch,
+                    AiStep::Commit,
+                    AiStep::Push,
+                    AiStep::Pr,
+                ],
                 false => vec![AiStep::Branch, AiStep::Commit],
             };
             s.ai_places.push(AiPlace { place, steps });
@@ -506,6 +566,19 @@ mod tests {
         assert_eq!(s.theme, ThemeChoice::Light);
         assert!(s.recent_repos.is_empty());
         assert!(Settings::from_toml("theme = \"purple\"").is_err());
+    }
+
+    #[test]
+    fn ron_theme() {
+        let mut s = Settings::default();
+        let text = s.to_toml();
+        assert!(!text.contains("ron_theme") && !text.contains("glass"));
+        s.ron_theme = Some(RonTheme::DarkGlass);
+        s.glass_opacity = Some(75);
+        s.glass_free = true;
+        let text = s.to_toml();
+        assert!(text.contains("ron_theme = \"dark-glass\""));
+        assert_eq!(Settings::from_toml(&text).unwrap(), s);
     }
 
     #[test]
