@@ -6,7 +6,10 @@ Un cliente de escritorio para Git™, liviano y de código abierto, que hace fá
 
 > Estado: primera versión (0.1). Abre repositorios y carpetas de repositorios (proyectos), dibuja el gráfico de ramas y muestra los commits con las diferencias palabra por palabra. Prepara archivos o bloques sueltos, hace commit y amend, y crea, cambia, renombra y borra ramas y etiquetas, con una paleta de comandos (Ctrl/Cmd+K). Trae, baja y sube cambios con tu propia configuración de git (en un proyecto, trae todos los repositorios a la vez). Además mezcla y hace rebase, resuelve conflictos bloque por bloque (lo mío, lo de ellos o ambos), guarda stashes, compara dos ramas y muestra el historial de un archivo. Lista, muestra, descarga y crea pull requests de GitHub y merge requests de GitLab, y también los comenta, aprueba, mezcla y cierra, con tu `gh` o `glab` instalado (Rumbo nunca ve tus tokens). Los nombres de las ramas van en su propia columna junto al gráfico, marcados como "en este computador", "en el remoto" o ambos. Puedes arrastrar una rama sobre otra para mezclar, hacer rebase o comparar (siempre te pregunta antes), o sobre la sección de pull requests para abrir uno. Las diferencias se pueden agrandar y mostrar el archivo completo, y los archivos con cambios sin commit se pueden editar y guardar ahí mismo (respeta los finales de línea).
 
-![Rumbo mostrando el gráfico de ramas de un repositorio pequeño](docs/screenshot.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-es-dark.png" />
+  <img src="docs/screenshot-es.png" alt="Rumbo mostrando el gráfico de ramas de un repositorio pequeño y sus cambios sin guardar" />
+</picture>
 
 ## Objetivos
 - Ver las ramas de forma simple: carriles rectos, colores fijos, solo las ramas que te importan y el estado en palabras claras ("3 commits por delante de main").
