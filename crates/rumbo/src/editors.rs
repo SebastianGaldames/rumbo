@@ -141,7 +141,6 @@ fn locate(k: &Known) -> Option<PathBuf> {
 
 /// The command `id` in the first folder that has it. Relative folders are
 /// skipped: they would mean a program inside whatever folder is current.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn in_folders(folders: impl Iterator<Item = PathBuf>, id: &str) -> Option<PathBuf> {
     let names: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat"]
@@ -154,6 +153,16 @@ fn in_folders(folders: impl Iterator<Item = PathBuf>, id: &str) -> Option<PathBu
             .map(|ext| folder.join(format!("{id}{ext}")))
             .find(|p| p.is_file())
     })
+}
+
+/// Where the command `id` is: in the `PATH`, or where installers for one
+/// person leave it (an app opened from a menu may have a shorter `PATH`).
+pub fn command(id: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let own = home.map(|h| PathBuf::from(h).join(".local/bin"));
+    let shared = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+    in_folders(std::env::split_paths(&path).chain(own).chain(shared), id)
 }
 
 /// Opens `dir` in `editor`.
