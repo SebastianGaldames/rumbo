@@ -120,6 +120,12 @@ open-repo-page = Abrir { $name } en el navegador
 open-editor = Abrir en { $editor }
 open-editor-none = No se encontró ningún editor de código instalado
 open-editor-failed = No se pudo abrir { $editor }: { $error }
+choose-account = Elegir con qué cuenta haces commit y push aquí
+account-now = Aquí los commits y push salen como { $name } ({ $email })
+account-git = Como en tu Git
+account-chosen = Desde ahora, los commits y push de este repositorio salen como { $name } ({ $email }).
+account-back = Este repositorio vuelve a usar el nombre y correo de tu Git.
+account-failed = No se pudo cambiar la cuenta
 choose-editor = Elegir editor
 open-terminal-repo = Abrir una terminal en este repositorio
 open-terminal-folder = Abrir una terminal en la carpeta del proyecto
@@ -900,13 +906,22 @@ settings-theme = Tema
 settings-theme-system = Sistema
 settings-theme-light = Claro
 settings-theme-dark = Oscuro
+settings-ron = Temas RON
+settings-ron-style = Vidrio
+settings-ron-about = La ventana deja ver, desenfocado, lo que hay detrás.
+settings-ron-glass = Glass
+settings-ron-dark-glass = Dark Glass
+settings-ron-opacity = Opacidad
+settings-ron-opacity-about = Más baja deja ver más de lo que hay detrás; más alta hace la ventana más sólida.
+settings-ron-text = Priorizar los textos
+settings-ron-text-about = No baja de la opacidad que los textos necesitan para leerse bien y deja sólidas las tarjetas, el código y el mensaje del commit. Apágalo para que también sean de vidrio.
 settings-language = Idioma
 app-page-tip = Cuentas, configuración y acerca de Rumbo
 app-page-back-tip = Volver a tus repositorios (Esc)
-accounts-why = Las cuentas de GitHub que Rumbo puede usar para listar tus repositorios y mostrar las fotos de los autores.
-accounts-in-use = En uso
-accounts-use = Usar
-accounts-use-tip = Usar esta cuenta para listar repositorios y mostrar las fotos de los autores
+accounts-why = Rumbo las usa para listar tus repositorios, traer y subir cambios, y mostrar las fotos de los autores. Todas tus cuentas están disponibles; la predeterminada sale primero al clonar o crear un repositorio.
+accounts-in-use = Predeterminada
+accounts-use = Hacer predeterminada
+accounts-use-tip = Saldrá elegida primero al clonar o crear un repositorio. Las demás siguen disponibles
 
 ## Jira y tareas
 jira-connect-why = Conecta tu sitio de Jira Cloud para ver tus tarjetas y crear ramas desde ellas.
@@ -1138,6 +1153,13 @@ ai-about = Rumbo no tiene IA propia. Conecta la que ya usas y pídele las cosas 
 ai-about-approve = Salvo que actives el modo automático de abajo, Rumbo te muestra lo que va a hacer y espera tu aprobación. Tu IA nunca ve tus claves de GitHub ni de Jira.
 ai-how-claude = Ejecuta esto una vez en una terminal:
 ai-how-codex = Añade esto al archivo .codex/config.toml de tu carpeta personal:
+ai-language = Idioma de lo que escribe
+ai-language-about = Vale para los dos botones junto al resumen del commit y para lo que tu IA haga a través de Rumbo. Una IA ya conectada ve el cambio en su próxima conversación.
+ai-language-same = Como en el proyecto
+ai-language-commits = Commits y pull requests
+ai-language-commits-about = Títulos y descripciones
+ai-language-cards = Tarjetas de Jira
+ai-language-cards-about = Título, descripción y subtareas de las nuevas
 ai-tip = Empieza una conversación nueva para cada tarea: una larga se vuelve a leer completa en cada paso.
 ai-copy = Copiar
 ai-copied = Copiado
@@ -1158,7 +1180,7 @@ ai-auto = Modo automático
 ai-already = Ya está hecho
 ai-note-rest = Tu IA ya hizo sola la primera parte, como elegiste. Lo demás espera tu aprobación.
 ai-auto-about = Lo que actives, Rumbo lo hace al momento cuando lo pida tu IA y te muestra un aviso. Va en orden (tarjeta, rama, commit, push, pull request) y se detiene a preguntarte en el primero que esté apagado.
-ai-auto-except = Igual te pregunta por todo si algún archivo puede tener claves, si los cambios van a la rama principal, o si las pruebas de un pull request fallaron.
+ai-auto-except = Igual te pregunta si algún archivo puede tener claves, si los cambios van a la rama principal, si se mezcla o aprueba un pull request con pruebas fallidas, si se mezcla uno con cambios pedidos, o si se eliminaría una rama sin mezclar.
 ai-auto-folder = Carpeta de estos permisos
 ai-auto-search = Buscar una carpeta
 ai-auto-all = Todas mis carpetas
@@ -1169,6 +1191,7 @@ ai-auto-follow = Igual que todas
 ai-auto-others = Con permisos propios:
 ai-auto-here = En este equipo
 ai-auto-online = En línea: otros lo pueden ver
+ai-auto-prs = En los pull requests: otros lo pueden ver
 ai-step-branch = Ramas nuevas
 ai-step-branch-what = Crear una rama y cambiarse a ella
 ai-step-commit = Commits
@@ -1180,7 +1203,19 @@ ai-step-push-what = Subir la rama y sus commits
 ai-step-pr = Abrir pull requests
 ai-step-pr-what = Abrirlos cuando la rama ya está subida
 ai-step-merge = Mezclar pull requests
-ai-step-merge-what = En develop u otra rama, y eliminar las ya mezcladas
+ai-step-merge-what = En develop u otra rama, y eliminar la rama al mezclar
+ai-step-comment = Comentar
+ai-step-comment-what = Escribir comentarios con tu cuenta
+ai-step-edit = Editar pull requests
+ai-step-edit-what = Cambiar título, descripción o rama de destino, y pasar de borrador a listo
+ai-step-review = Aprobar o pedir cambios
+ai-step-review-what = Dejar una revisión con tu cuenta
+ai-step-rerun = Repetir pruebas
+ai-step-rerun-what = Volver a correr las que no pasaron
+ai-step-close = Cerrar y volver a abrir
+ai-step-close-what = Cerrar sin mezclar; la rama no se toca
+ai-step-delete = Eliminar ramas ya mezcladas
+ai-step-delete-what = Las de pull requests que se mezclaron antes
 ai-done = Tu IA hizo esto en { $repo }
 ai-failed = Falló algo que pidió tu IA en { $repo }
 ai-done-card = Tarjeta
@@ -1190,6 +1225,16 @@ ai-done-commit = Commit
 ai-done-push = Subido a
 ai-done-pr = Pull request
 ai-done-merged = { $number } mezclado en { $base }
+ai-done-commented = Comentario en { $number }
+ai-done-edited = Editado { $number }
+ai-done-retargeted = Rama de destino cambiada en { $number }
+ai-done-ready = Listo para revisar: { $number }
+ai-done-draft = Pasado a borrador: { $number }
+ai-done-approved = Aprobado { $number }
+ai-done-changes = Cambios pedidos en { $number }
+ai-done-rerun = Pruebas repetidas en { $number }
+ai-done-closed = Cerrado sin mezclar: { $number }
+ai-done-reopened = Abierto otra vez: { $number }
 ai-done-deleted = Rama eliminada
 ai-done-now = Ahora estás en
 ai-open = Abrir
@@ -1229,3 +1274,121 @@ run-failed-title = GitHub no lo aceptó
 files-edited = { $count } editados
 files-added = { $count } nuevos
 files-deleted = { $count } eliminados
+
+left-fold = Plegar la columna
+left-unfold = Desplegar la columna
+table-show = Ver todo en una tabla
+table-close = Volver al grafo
+table-filter = Filtrar
+table-no-match = Nada coincide.
+table-see-more = Ver más ({ $count })
+table-branch = Rama
+table-where = Dónde
+table-local = Este equipo
+table-remote = Remoto
+table-both = Equipo y remoto
+table-current = actual
+table-last-commit = Último commit
+table-author = Autor
+table-date = Fecha
+table-title = Título
+table-into = Ramas
+table-state = Estado
+table-checks = Pruebas
+table-updated = Actualizado
+table-message = Mensaje
+table-tag = Etiqueta
+table-commit = Commit
+table-workflow = Acción
+table-took = Duración
+suggest = Sugerir mensaje
+suggest-asking = Escribiendo…
+suggest-undo = Volver a lo que escribí
+suggest-tip = { $name } escribe el resumen y la descripción a partir de los archivos preparados, o de todos si no hay ninguno. Puedes corregirlo antes del commit.
+suggest-change = Puedes cambiar la IA o desactivar estos botones en Rumbo > Tu IA.
+suggest-signed-out = Desactivado: no has iniciado sesión en { $name }. Ejecuta “{ $command }” en una terminal para iniciarla.
+suggest-agree = ¿Enviar tus cambios a { $name }?
+suggest-agree-about = Rumbo le envía un resumen de las líneas que cambiaste, los nombres de los archivos y tus últimos commits. Si la carpeta usa Jira, “Organizar cambios” también envía los títulos de tus tarjetas abiertas y la descripción de dos de ellas. Los archivos que parecen tener claves nunca se envían. Usa tu sesión y gasta de tu plan de { $name }. Solo pasa cuando aprietas el botón. Si eliges omitir siempre, puedes volver a activar esta pregunta en Rumbo > Tu IA.
+suggest-agree-yes = Enviar
+suggest-nothing = No hay cambios que se puedan enviar: los que hay parecen tener claves.
+suggest-late = { $name } no respondió. Inténtalo de nuevo.
+suggest-failed = { $name } no pudo responder:
+suggest-title = Ayuda con los commits
+suggest-about = Dos botones junto al resumen del commit: el primero, “Organizar cambios”, propone ramas y commits, y el de las estrellas sugiere el mensaje de uno. Usa el programa que ya tienes, con tu sesión: Rumbo no te pide ninguna clave.
+suggest-off = Desactivado
+suggest-off-about = No mostrar los botones
+suggest-state-looking = Buscando…
+suggest-state-missing = No está instalado en este equipo. Para instalarlo: { $command }
+suggest-state-signed-out = Instalado, sin sesión iniciada: ejecuta “{ $command }” en una terminal
+suggest-state-ready = Listo para usar
+suggest-state-installed = Instalado. Usa tu sesión de Copilot o la de gh; si no tienes, ejecuta “{ $command }” en una terminal
+suggest-agree-always = Enviar y omitir siempre
+suggest-ask = Preguntar antes de enviar
+suggest-ask-about = Cada vez que aprietes un botón, antes de mandar tus cambios a la IA
+suggest-auto = Crear ramas y commits sin preguntar
+suggest-auto-about = “Organizar cambios” los crea al momento, sin vista previa. Si van a la rama principal o hay que crear tarjetas en Jira, igual te los muestra antes
+split = Organizar cambios
+split-asking = Organizando…
+split-show = Ver propuesta
+split-tip = { $name } propone en qué ramas y commits separar todos tus cambios. Ves en el grafo cómo quedaría y decides si se crean.
+split-not-now = Para organizar los cambios tienes que estar en una rama con al menos un commit y sin conflictos por resolver.
+split-moved = Tus cambios ya no son los mismos de la propuesta. Pide otra.
+split-unsaved = Guarda primero { $file }: tiene cambios sin guardar en el editor.
+split-title = { $branches ->
+    [0] { $commits ->
+        [one] Un commit
+       *[other] { $commits } commits
+    }
+    [one] Una rama nueva, { $commits ->
+        [one] un commit
+       *[other] { $commits } commits
+    }
+   *[other] { $branches } ramas nuevas, { $commits } commits
+}
+split-about = Nada se crea hasta que lo apruebes. Puedes corregir los textos y mover archivos entre commits.
+split-suggested = Sugerido
+split-one-branch = Todo en esta rama
+split-one-commit = Un solo commit
+split-new-branch = rama nueva
+split-this-branch = estás aquí
+split-files = { $count ->
+    [one] 1 archivo
+   *[other] { $count } archivos
+}
+split-move = Mover a otro commit
+split-leave-out = Dejar sin commit
+split-left = Quedan sin commit
+split-wrong-branch = Hay un nombre de rama que no es válido o que ya existe.
+split-ends = Al terminar estarás en { $branch }. Cada rama nueva tendrá solo sus propios archivos.
+split-main = Incluye commits directos en { $branch }, la rama principal.
+split-discard = Descartar
+split-apply = Crear
+split-done = Listo: { $commits ->
+    [one] 1 commit
+   *[other] { $commits } commits
+} y { $branches ->
+    [one] 1 rama nueva
+   *[other] { $branches } ramas nuevas
+}. Estás en { $on }.
+split-failed = { $count ->
+    [0] No se creó ningún commit
+    [one] Se creó 1 commit y el resto quedó sin guardar
+   *[other] Se crearon { $count } commits y el resto quedó sin guardar
+}
+split-no-jira = Jira no respondió: la propuesta viene sin tus tarjetas.
+split-no-card = Sin tarjeta
+split-make-card = Crear la tarjeta { $key }: { $title }
+split-card-title = Título de la tarjeta
+split-wrong-card = La tarjeta que se va a crear necesita un título.
+split-will-make = { $count ->
+    [one] Primero crea 1 tarjeta en Jira, que verá tu equipo, y usa el número que le dé.
+   *[other] Primero crea { $count } tarjetas en Jira, que verá tu equipo, y usa los números que les dé.
+}
+split-cards-made = { $count ->
+    [one] Tarjeta creada en Jira: { $keys }.
+   *[other] Tarjetas creadas en Jira: { $keys }.
+}
+split-card-failed = Jira no creó la tarjeta, así que no se hicieron ramas ni commits:
+split-preview = Vista previa
+split-preview-about = Así quedaría. Todavía no se ha creado nada.
+split-new = nuevo

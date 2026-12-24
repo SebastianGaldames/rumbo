@@ -1,7 +1,7 @@
 //! The list of keyboard shortcuts (`Mod+/`).
 
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::actions::m;
@@ -79,7 +79,7 @@ fn groups() -> Vec<(&'static str, Vec<Row>)> {
 pub fn open(window: &mut Window, cx: &mut App) {
     let title = t(cx, "shortcuts-title");
     let scroll = ScrollHandle::new();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::glass::open_dialog(window, cx, move |dialog, _, cx| {
         let theme = cx.theme();
         let (muted_fg, border) = (theme.muted_foreground, theme.border);
         let mut col = v_flex().gap_4();

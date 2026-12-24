@@ -13,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use rumbo_config::{Project, Session, SessionGroup, ThemeChoice};
+use rumbo_config::{Project, RonTheme, Session, SessionGroup, ThemeChoice};
 use rumbo_i18n::{I18n, Lang};
 
 use crate::actions::*;
@@ -92,6 +92,9 @@ pub const TITLE_BAR_HEIGHT: f32 = 46.0;
 const TABS_STEP: f32 = 240.0;
 
 pub fn apply_theme(theme: ThemeChoice, window: &mut Window, cx: &mut App) {
+    if crate::glass::load(cx) {
+        return;
+    }
     match theme {
         ThemeChoice::System => Theme::sync_system_appearance(Some(window), cx),
         ThemeChoice::Light => Theme::change(ThemeMode::Light, Some(window), cx),
@@ -108,7 +111,7 @@ impl Workspace {
     ) -> Self {
         let appearance = cx.observe_window_appearance(window, |this, window, cx| {
             if this.theme == ThemeChoice::System {
-                Theme::sync_system_appearance(Some(window), cx);
+                apply_theme(this.theme, window, cx);
             }
         });
         let start = cx.new(StartView::new);
@@ -121,6 +124,7 @@ impl Workspace {
                 StartEvent::OpenProject(i) => this.open_project(*i, window, cx),
             });
         apply_theme(theme, window, cx);
+        crate::glass::dress(window, cx);
         let mut this = Self {
             focus: cx.focus_handle(),
             theme,
@@ -956,8 +960,24 @@ impl Workspace {
 
     pub fn set_theme(&mut self, theme: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
         self.theme = theme;
-        apply_theme(theme, window, cx);
-        update_settings(cx, |s| s.theme = theme);
+        update_settings(cx, |s| {
+            s.theme = theme;
+            s.ron_theme = None;
+        });
+        self.dress(window, cx);
+    }
+
+    /// One of the RON themes, instead of the system, light or dark one.
+    pub fn set_ron_theme(&mut self, theme: RonTheme, window: &mut Window, cx: &mut Context<Self>) {
+        update_settings(cx, |s| s.ron_theme = Some(theme));
+        self.dress(window, cx);
+    }
+
+    /// Shows the theme in the settings.
+    fn dress(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::glass::adjust(cx);
+        apply_theme(self.theme, window, cx);
+        crate::glass::dress(window, cx);
         cx.notify();
     }
 
@@ -1120,12 +1140,14 @@ impl Workspace {
         let weak = cx.entity().downgrade();
 
         // Project selector.
-        let groups: Vec<(usize, String)> = self
+        let mut groups: Vec<(usize, String)> = self
             .groups
             .iter()
             .enumerate()
             .map(|(i, g)| (i, self.group_name(g, cx)))
             .collect();
+        // Those without a folder always first, the rest as they were opened.
+        groups.sort_by_key(|(i, _)| self.groups[*i].project.is_some());
         let open_projects: Vec<usize> = self.groups.iter().filter_map(|g| g.project).collect();
         let others: Vec<(usize, String)> = settings(cx)
             .projects_by_recency()
@@ -1263,7 +1285,7 @@ impl Workspace {
             })
             .h(px(TITLE_BAR_HEIGHT))
             .when(!cfg!(target_os = "macos"), |d| d.pl_2())
-            .bg(bar)
+            .bg(crate::glass::surface(bar, cx))
             .border_color(border)
             .child(row)
     }
@@ -1344,7 +1366,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Tab8, w, cx| this.goto_tab(8, w, cx)))
             .on_action(cx.listener(|this, _: &Tab9, w, cx| this.goto_tab(9, w, cx)))
             .size_full()
-            .bg(bg)
+            .bg(crate::glass::surface(bg, cx))
             .text_color(fg)
             .child(self.render_top_bar(cx))
             .child(div().flex_1().min_h_0().child(body))

@@ -120,6 +120,12 @@ open-repo-page = Open { $name } in the browser
 open-editor = Open in { $editor }
 open-editor-none = No code editor was found on this computer
 open-editor-failed = { $editor } could not be opened: { $error }
+choose-account = Choose who commits and pushes here
+account-now = Commits and pushes here go as { $name } ({ $email })
+account-git = As in your Git
+account-chosen = From now on, commits and pushes in this repository go as { $name } ({ $email }).
+account-back = This repository uses the name and email of your Git again.
+account-failed = The account could not be changed
 choose-editor = Choose an editor
 open-terminal-repo = Open a terminal in this repository
 open-terminal-folder = Open a terminal in the project's folder
@@ -891,13 +897,22 @@ settings-theme = Theme
 settings-theme-system = System
 settings-theme-light = Light
 settings-theme-dark = Dark
+settings-ron = RON themes
+settings-ron-style = Glass
+settings-ron-about = The window lets through, blurred, what is behind it.
+settings-ron-glass = Glass
+settings-ron-dark-glass = Dark Glass
+settings-ron-opacity = Opacity
+settings-ron-opacity-about = Lower shows more of what is behind; higher makes the window more solid.
+settings-ron-text = Text first
+settings-ron-text-about = Never goes below the opacity text needs to be read with ease, and keeps cards, code and the commit message solid. Turn it off for glass there too.
 settings-language = Language
 app-page-tip = Accounts, settings and about Rumbo
 app-page-back-tip = Back to your repositories (Esc)
-accounts-why = The GitHub accounts Rumbo can use to list your repositories and show the authors' pictures.
-accounts-in-use = In use
-accounts-use = Use
-accounts-use-tip = Use this account to list repositories and show the authors' pictures
+accounts-why = Rumbo uses them to list your repositories, fetch and push, and show the authors' pictures. All your accounts are available; the default one comes first when you clone or create a repository.
+accounts-in-use = Default
+accounts-use = Make default
+accounts-use-tip = It will come first when you clone or create a repository. The others stay available
 
 ## Jira and tasks
 jira-connect-why = Connect your Jira Cloud site to see your cards and create branches from them.
@@ -1129,6 +1144,13 @@ ai-about = Rumbo has no AI of its own. Connect the one you already use and ask i
 ai-about-approve = Unless you turn on the automatic mode below, Rumbo shows you what it will do and waits for your approval. Your AI never sees your GitHub or Jira keys.
 ai-how-claude = Run this once in a terminal:
 ai-how-codex = Add this to the file .codex/config.toml in your home folder:
+ai-language = Language of what it writes
+ai-language-about = For the two buttons by the commit summary and for what your AI does through Rumbo. An AI already connected sees the change in its next conversation.
+ai-language-same = Same as the project
+ai-language-commits = Commits and pull requests
+ai-language-commits-about = Titles and descriptions
+ai-language-cards = Jira cards
+ai-language-cards-about = Title, description and subtasks of new ones
 ai-tip = Start a new conversation for each task: a long one is read again in full at every step.
 ai-copy = Copy
 ai-copied = Copied
@@ -1149,7 +1171,7 @@ ai-auto = Automatic mode
 ai-already = Already done
 ai-note-rest = Your AI did the first part alone, as you chose. The rest waits for your approval.
 ai-auto-about = What you turn on, Rumbo does at once when your AI asks, and shows you a notice. It goes step by step (card, branch, commit, push, pull request) and stops to ask you at the first one that is off.
-ai-auto-except = It still asks for everything if a file may hold secrets, if the changes go to the main branch, or if a pull request's checks failed.
+ai-auto-except = It still asks if a file may hold secrets, if the changes go to the main branch, before merging or approving a pull request whose checks failed, before merging one with changes requested, or if a branch that was not merged would be deleted.
 ai-auto-folder = Folder these switches are for
 ai-auto-search = Search a folder
 ai-auto-all = All my folders
@@ -1160,6 +1182,7 @@ ai-auto-follow = Same as all
 ai-auto-others = With their own permissions:
 ai-auto-here = On this computer
 ai-auto-online = Online: others can see it
+ai-auto-prs = On pull requests: others can see it
 ai-step-branch = New branches
 ai-step-branch-what = Create a branch and switch to it
 ai-step-commit = Commits
@@ -1171,7 +1194,19 @@ ai-step-push-what = Upload the branch and its commits
 ai-step-pr = Open pull requests
 ai-step-pr-what = Open them once the branch is uploaded
 ai-step-merge = Merge pull requests
-ai-step-merge-what = Into develop or another branch, and delete the merged ones
+ai-step-merge-what = Into develop or another branch, and delete the branch when merging
+ai-step-comment = Comment
+ai-step-comment-what = Write comments from your account
+ai-step-edit = Edit pull requests
+ai-step-edit-what = Change the title, description or target branch, and switch between draft and ready
+ai-step-review = Approve or request changes
+ai-step-review-what = Leave a review from your account
+ai-step-rerun = Run checks again
+ai-step-rerun-what = Those that did not pass
+ai-step-close = Close and reopen
+ai-step-close-what = Close without merging; the branch stays
+ai-step-delete = Delete merged branches
+ai-step-delete-what = Those of pull requests merged before
 ai-done = Your AI did this in { $repo }
 ai-failed = Something your AI asked for failed in { $repo }
 ai-done-card = Card
@@ -1181,6 +1216,16 @@ ai-done-commit = Commit
 ai-done-push = Pushed to
 ai-done-pr = Pull request
 ai-done-merged = { $number } merged into { $base }
+ai-done-commented = Commented on { $number }
+ai-done-edited = Edited { $number }
+ai-done-retargeted = Changed the target branch of { $number }
+ai-done-ready = Ready for review: { $number }
+ai-done-draft = Back to draft: { $number }
+ai-done-approved = Approved { $number }
+ai-done-changes = Requested changes on { $number }
+ai-done-rerun = Ran the checks again on { $number }
+ai-done-closed = Closed without merging: { $number }
+ai-done-reopened = Reopened { $number }
 ai-done-deleted = Deleted branch
 ai-done-now = Now on
 ai-open = Open
@@ -1220,3 +1265,121 @@ run-failed-title = GitHub did not accept it
 files-edited = { $count } edited
 files-added = { $count } new
 files-deleted = { $count } deleted
+
+left-fold = Fold the column
+left-unfold = Unfold the column
+table-show = See all in a table
+table-close = Back to the graph
+table-filter = Filter
+table-no-match = Nothing matches.
+table-see-more = See more ({ $count })
+table-branch = Branch
+table-where = Where
+table-local = This computer
+table-remote = Remote
+table-both = Computer and remote
+table-current = current
+table-last-commit = Last commit
+table-author = Author
+table-date = Date
+table-title = Title
+table-into = Branches
+table-state = Status
+table-checks = Checks
+table-updated = Updated
+table-message = Message
+table-tag = Tag
+table-commit = Commit
+table-workflow = Action
+table-took = Took
+suggest = Suggest a message
+suggest-asking = Writing…
+suggest-undo = Back to what I wrote
+suggest-tip = { $name } writes the summary and the description from the staged files, or from all of them if none is. You can correct it before committing.
+suggest-change = You can change the AI or turn these buttons off in Rumbo > Your AI.
+suggest-signed-out = Off: you are not signed in to { $name }. Run “{ $command }” in a terminal to sign in.
+suggest-agree = Send your changes to { $name }?
+suggest-agree-about = Rumbo sends it a digest of the lines you changed, the names of the files and your latest commits. If the folder uses Jira, “Organize changes” also sends the titles of your open cards and the description of two of them. Files that look like they hold secrets are never sent. It uses your session and your { $name } plan. It only happens when you press the button. If you choose to always skip this, you can turn the question on again in Rumbo > Your AI.
+suggest-agree-yes = Send
+suggest-nothing = There are no changes that can be sent: those there are look like secrets.
+suggest-late = { $name } did not answer. Try again.
+suggest-failed = { $name } could not answer:
+suggest-title = Help with commits
+suggest-about = Two buttons by the commit summary: the first one, “Organize changes”, proposes branches and commits, and the one with the sparkles suggests the message of one. It uses the program you already have, with your session: Rumbo asks you for no key.
+suggest-off = Off
+suggest-off-about = Do not show the buttons
+suggest-state-looking = Looking for it…
+suggest-state-missing = Not installed on this computer. To install it: { $command }
+suggest-state-signed-out = Installed, not signed in: run “{ $command }” in a terminal
+suggest-state-ready = Ready to use
+suggest-state-installed = Installed. It uses your Copilot session, or the one of gh; without one, run “{ $command }” in a terminal
+suggest-agree-always = Send and always skip this
+suggest-ask = Ask before sending
+suggest-ask-about = Each time you press a button, before your changes go to the AI
+suggest-auto = Create branches and commits without asking
+suggest-auto-about = “Organize changes” creates them at once, with no preview. If they go to the main branch or need new Jira cards, it still shows them first
+split = Organize changes
+split-asking = Organizing…
+split-show = See the proposal
+split-tip = { $name } proposes the branches and commits to split all your changes into. You see in the graph how it would look and decide whether to create them.
+split-not-now = To organize the changes you have to be on a branch with at least one commit and no conflicts to solve.
+split-moved = Your changes are no longer those of the proposal. Ask for another.
+split-unsaved = Save { $file } first: it has changes not saved in the editor.
+split-title = { $branches ->
+    [0] { $commits ->
+        [one] One commit
+       *[other] { $commits } commits
+    }
+    [one] One new branch, { $commits ->
+        [one] one commit
+       *[other] { $commits } commits
+    }
+   *[other] { $branches } new branches, { $commits } commits
+}
+split-about = Nothing is created until you approve it. You can correct the texts and move files between commits.
+split-suggested = Suggested
+split-one-branch = All in this branch
+split-one-commit = A single commit
+split-new-branch = new branch
+split-this-branch = you are here
+split-files = { $count ->
+    [one] 1 file
+   *[other] { $count } files
+}
+split-move = Move to another commit
+split-leave-out = Leave uncommitted
+split-left = Left uncommitted
+split-wrong-branch = There is a branch name that is not valid or already exists.
+split-ends = You will end on { $branch }. Each new branch will have only its own files.
+split-main = It has commits straight into { $branch }, the main branch.
+split-discard = Discard
+split-apply = Create
+split-done = Done: { $commits ->
+    [one] 1 commit
+   *[other] { $commits } commits
+} and { $branches ->
+    [one] 1 new branch
+   *[other] { $branches } new branches
+}. You are on { $on }.
+split-failed = { $count ->
+    [0] No commit was created
+    [one] 1 commit was created and the rest is still uncommitted
+   *[other] { $count } commits were created and the rest is still uncommitted
+}
+split-no-jira = Jira did not answer: the proposal comes without your cards.
+split-no-card = No card
+split-make-card = Create the card { $key }: { $title }
+split-card-title = Title of the card
+split-wrong-card = The card to create needs a title.
+split-will-make = { $count ->
+    [one] It creates 1 card in Jira first, which your team will see, and uses the number Jira gives it.
+   *[other] It creates { $count } cards in Jira first, which your team will see, and uses the numbers Jira gives them.
+}
+split-cards-made = { $count ->
+    [one] Card created in Jira: { $keys }.
+   *[other] Cards created in Jira: { $keys }.
+}
+split-card-failed = Jira did not create the card, so no branches or commits were made:
+split-preview = Preview
+split-preview-about = This is how it would look. Nothing is created yet.
+split-new = new

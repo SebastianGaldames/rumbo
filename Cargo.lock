@@ -6943,6 +6943,7 @@ dependencies = [
 name = "rumbo"
 version = "0.3.0"
 dependencies = [
+ "async-channel",
  "cargo-packager-updater",
  "gpui-kit",
  "rumbo-config",

@@ -18,6 +18,7 @@ rumbo-config.workspace = true
 rumbo-diff.workspace = true
 gpui-kit.workspace = true
 serde_json.workspace = true
+async-channel = "2"
 # Updates of the installed app (signed, only after the person agrees).
 cargo-packager-updater = { version = "0.2.3", default-features = false, features = ["native-tls"] }
 
