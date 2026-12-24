@@ -6941,7 +6941,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-channel",
  "cargo-packager-updater",
@@ -6957,7 +6957,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-config"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -6966,7 +6966,7 @@ dependencies = [
 
 [[package]]
 name = "rumbo-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dirs 6.0.0",
  "gix",
@@ -6980,21 +6980,21 @@ dependencies = [
 
 [[package]]
 name = "rumbo-diff"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "similar",
 ]
 
 [[package]]
 name = "rumbo-graph"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rumbo-core",
 ]
 
 [[package]]
 name = "rumbo-i18n"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
