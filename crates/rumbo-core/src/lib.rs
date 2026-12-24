@@ -33,6 +33,7 @@ mod error;
 pub mod forge;
 pub mod git_auth;
 pub mod history;
+pub mod identity;
 pub mod jira;
 pub mod merge;
 mod model;
