@@ -495,19 +495,8 @@ pub struct GitRemote {
 
 /// The repository's remotes, `origin` first.
 pub fn git_remotes(repo: &Path) -> Vec<GitRemote> {
-    let text = crate::write::run(repo, &["config", "--get-regexp", r"^remote\..*\.url$"])
-        .unwrap_or_default();
-    let mut remotes: Vec<GitRemote> = text
-        .lines()
-        .filter_map(|l| {
-            let (key, url) = l.split_once(' ')?;
-            let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
-            Some(GitRemote {
-                name: name.to_string(),
-                url: url.trim().to_string(),
-            })
-        })
-        .collect();
+    // Without running `git`: it is read each time a branch moves.
+    let mut remotes = crate::read::remotes(repo).unwrap_or_default();
     remotes.sort_by_key(|r| r.name != "origin");
     remotes
 }
@@ -808,4 +797,32 @@ pub(crate) fn files_of(diff: Result<String, ForgeError>) -> (Vec<PrFile>, Option
 }
 
 #[cfg(test)]
-mod tests;
+mod remote_tests {
+    use super::git_remotes;
+
+    #[test]
+    fn remotes_are_read_as_written() {
+        let repo = crate::test_repo::TempRepo::new("remotes");
+        assert!(git_remotes(&repo.0).is_empty());
+        for (name, url) in [
+            ("a.b", "git@gitlab.com:x/y.git"),
+            ("origin", "https://github.com/x/y.git"),
+        ] {
+            repo.git(&["remote", "add", name, url]);
+        }
+        repo.git(&[
+            "config",
+            "url.https://other/.insteadOf",
+            "https://github.com/",
+        ]);
+        let got = git_remotes(&repo.0);
+        let got: Vec<_> = got.iter().map(|r| (&*r.name, &*r.url)).collect();
+        assert_eq!(
+            got,
+            [
+                ("origin", "https://github.com/x/y.git"),
+                ("a.b", "git@gitlab.com:x/y.git")
+            ]
+        );
+    }
+}

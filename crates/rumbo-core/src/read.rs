@@ -9,6 +9,7 @@ use gix::ObjectId;
 use gix::bstr::ByteSlice as _;
 use gix::prelude::FindExt as _;
 
+use crate::forge::GitRemote;
 use crate::write::run as git;
 use crate::{
     ChangeKind, Commit, CommitDetail, Error, FileChange, FileDiff, Ref, RefKind, RepoSnapshot,
@@ -90,6 +91,40 @@ pub fn changes(path: &Path) -> Result<Vec<FileChange>, Error> {
 /// Reads only the uncommitted changes, split into staged and not staged.
 pub fn working(path: &Path) -> Result<WorkingChanges, Error> {
     Ok(status_of(&open(path)?))
+}
+
+/// The remotes as the settings write them, with their addresses.
+pub(crate) fn remotes(path: &Path) -> Result<Vec<GitRemote>, Error> {
+    let repo = open(path)?;
+    let config = repo.config_snapshot();
+    let mut out = Vec::new();
+    for section in config.sections_by_name("remote").into_iter().flatten() {
+        let Some(name) = section.header().subsection_name() else {
+            continue;
+        };
+        for url in section.values("url") {
+            out.push(GitRemote {
+                name: name.to_str_lossy().into_owned(),
+                url: url.to_str_lossy().trim().to_string(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// A setting as Git sees it in this repository.
+pub(crate) fn setting(path: &Path, key: &str) -> Option<String> {
+    let repo = open(path).ok()?;
+    let value = repo.config_snapshot().string(key)?;
+    let value = value.to_str_lossy().trim().to_string();
+    (!value.is_empty()).then_some(value)
+}
+
+/// Whether there is a stash.
+pub(crate) fn has_stash(path: &Path) -> Result<bool, Error> {
+    let repo = open(path)?;
+    let found = repo.try_find_reference("refs/stash").map_err(fail)?;
+    Ok(found.is_some())
 }
 
 /// One entry per file: a file staged one way and changed again in the
@@ -463,12 +498,21 @@ fn status_of(repo: &gix::Repository) -> WorkingChanges {
     }
 }
 
+/// Files worth a thread of their own when looking for changes.
+const FILES_PER_THREAD: usize = 2000;
+
 fn status_gix(repo: &gix::Repository) -> Result<WorkingChanges, Error> {
     use gix::status::index_worktree::iter::Summary;
+    // This runs each time a file is saved. A thread per core, gix's own
+    // choice, costs more than the work itself unless there are many files.
+    let files = repo.index_or_empty().map_err(fail)?.entries().len();
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = (1 + files / FILES_PER_THREAD).min(cores);
     let iter = repo
         .status(gix::progress::Discard)
         .map_err(fail)?
         .untracked_files(gix::status::UntrackedFiles::Files)
+        .index_worktree_options_mut(|o| o.thread_limit = Some(threads))
         .into_iter(Vec::<gix::bstr::BString>::new())
         .map_err(fail)?;
     let mut work = WorkingChanges::default();

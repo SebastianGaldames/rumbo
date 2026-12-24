@@ -43,6 +43,10 @@ fn split_subject(subject: &str) -> (Option<String>, String) {
 
 /// The saved stashes, newest first.
 pub fn list(repo: &Path) -> Result<Vec<Stash>, Error> {
+    // Most repositories have none: not worth running `git` for it.
+    if matches!(crate::read::has_stash(repo), Ok(false)) {
+        return Ok(Vec::new());
+    }
     let text = run(repo, &["stash", "list", "--format=%H%x1f%ct%x1f%gs"])?;
     Ok(text
         .lines()
