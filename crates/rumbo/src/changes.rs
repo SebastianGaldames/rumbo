@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
@@ -31,7 +32,9 @@ mod changes_edit;
 mod changes_split;
 use crate::detail::{DIFF_ROW, diff_line};
 use crate::ops::{confirm, notify_info, notify_ok, show_error, spawn_op};
+use crate::organize::Plan;
 use crate::state::{t, ta};
+use crate::suggest::{self, Failed, Helper, State};
 use crate::theme::{change_color, change_label, change_letter};
 use changes_edit::{BlockEdit, FileView};
 
@@ -45,12 +48,33 @@ pub enum ChangesEvent {
     Close,
     /// Show the history of this file.
     History(String),
+    /// The branches and commits the AI proposes.
+    Plan(Box<Plan>),
+    /// Show the proposal that waits.
+    ShowPlan,
+}
+
+/// What the AI was asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Message,
+    Plan,
+}
+
+enum Answer {
+    Message(String),
+    Plan(Box<Plan>),
 }
 
 enum Row {
     Hunk(usize),
     Line(RichLine),
 }
+
+/// When a file was written and its size.
+type Written = (std::time::SystemTime, u64);
+/// The index and the chosen file (`None`: deleted).
+type Stamp = (Written, Option<Written>);
 
 enum PatchState {
     None,
@@ -110,12 +134,22 @@ pub struct ChangesPanel {
     amend: bool,
     /// The message being written before "amend" replaced it.
     draft: Option<(String, String)>,
+    /// A message or a plan is on its way; the number tells it from one no
+    /// longer wanted.
+    asking: Option<(u64, Ask)>,
+    asked: u64,
+    /// The message a suggestion took the place of.
+    before: Option<(String, String)>,
+    /// A plan waits to be looked at.
+    planned: bool,
     placeholder_lang: Option<rumbo_i18n::Lang>,
     /// Show the whole file (an editor for working files).
     whole: bool,
     /// The panel covers the whole repository view.
     big: bool,
     file_view: FileView,
+    /// The files the diff was read from, as they were just before.
+    stamp: Option<Stamp>,
     whole_generation: u64,
     whole_scroll: UniformListScrollHandle,
     whole_sub: Option<Subscription>,
@@ -189,10 +223,15 @@ impl ChangesPanel {
             summary_empty: true,
             amend: false,
             draft: None,
+            asking: None,
+            asked: 0,
+            before: None,
+            planned: false,
             placeholder_lang: None,
             whole: false,
             big: false,
             file_view: FileView::None,
+            stamp: None,
             whole_generation: 0,
             whole_scroll: UniformListScrollHandle::new(),
             whole_sub: None,
@@ -247,7 +286,13 @@ impl ChangesPanel {
 
     /// New changes read from the repository. The chosen file stays chosen
     /// if it is still there; otherwise the one in its place is chosen.
-    pub fn set_work(&mut self, work: Rc<WorkingChanges>, has_head: bool, cx: &mut Context<Self>) {
+    pub fn set_work(
+        &mut self,
+        work: Rc<WorkingChanges>,
+        has_head: bool,
+        moved: bool,
+        cx: &mut Context<Self>,
+    ) {
         let old_index = self.selected.as_ref().and_then(|sel| {
             self.list(sel.area)
                 .iter()
@@ -292,9 +337,28 @@ impl ChangesPanel {
             self.block_edit = None;
             self.file_view = FileView::None;
         }
-        self.load_patch(same_file, cx);
+        // Another file changed: this one's diff is the same, and reading it
+        // runs `git`.
+        let ready = matches!(self.patch, PatchState::Ready { .. });
+        let as_read = self.stamp.is_some() && self.stamp == self.stamp_now();
+        if moved || !same_file || !ready || !as_read {
+            self.load_patch(same_file, cx);
+        }
         self.load_whole(cx);
         cx.notify();
+    }
+
+    /// Tells whether the chosen file or what is staged was written since.
+    /// `None` when that cannot be told.
+    fn stamp_now(&self) -> Option<Stamp> {
+        let of = |path: PathBuf| {
+            let data = std::fs::metadata(path).ok()?;
+            Some((data.modified().ok()?, data.len()))
+        };
+        let file = &self.selected.as_ref()?.path;
+        // A linked worktree has its index elsewhere: always read again.
+        let index = of(self.repo.join(".git").join("index"))?;
+        Some((index, of(self.repo.join(file))))
     }
 
     fn first_selection(&self) -> Option<Selected> {
@@ -326,6 +390,7 @@ impl ChangesPanel {
     fn load_patch(&mut self, keep: bool, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
+        self.stamp = self.stamp_now();
         let (Some(file), Some(sel)) = (self.selected_file(), self.selected.clone()) else {
             self.patch = PatchState::None;
             return;
@@ -707,6 +772,8 @@ impl ChangesPanel {
                         this.summary_empty = true;
                         this.amend = false;
                         this.draft = None;
+                        this.asking = None;
+                        this.before = None;
                         let id = if amend {
                             "commit-amended"
                         } else {
@@ -742,6 +809,8 @@ impl ChangesPanel {
             return;
         }
         self.amend = on;
+        self.asking = None;
+        self.before = None;
         cx.notify();
         if on {
             self.draft = Some(self.message(cx));
@@ -755,19 +824,215 @@ impl ChangesPanel {
                         return;
                     }
                     if let Ok(Some(message)) = result {
-                        let (summary, body) = split_message(&message);
-                        this.summary_empty = summary.is_empty();
-                        this.summary.update(cx, |s, cx| s.set_value(summary, w, cx));
-                        this.body.update(cx, |s, cx| s.set_value(body, w, cx));
-                        cx.notify();
+                        this.set_message(split_message(&message), w, cx);
                     }
                 },
             );
-        } else if let Some((summary, body)) = self.draft.take() {
-            self.summary_empty = summary.is_empty();
-            self.summary.update(cx, |s, cx| s.set_value(summary, w, cx));
-            self.body.update(cx, |s, cx| s.set_value(body, w, cx));
+        } else if let Some(draft) = self.draft.take() {
+            self.set_message(draft, w, cx);
         }
+    }
+
+    fn set_message(
+        &mut self,
+        (summary, body): (String, String),
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.summary_empty = summary.is_empty();
+        self.summary.update(cx, |s, cx| s.set_value(summary, w, cx));
+        self.body.update(cx, |s, cx| s.set_value(body, w, cx));
+        cx.notify();
+    }
+
+    /// The plan was made, or is not wanted.
+    pub fn plan_gone(&mut self, cx: &mut Context<Self>) {
+        self.planned = false;
+        cx.notify();
+    }
+
+    /// Asks the person's AI, once they agree to send it their changes.
+    fn ask(&mut self, what: Ask, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(helper) = suggest::chosen(cx).filter(|_| self.asking.is_none()) else {
+            return;
+        };
+        let weak = cx.entity().downgrade();
+        // Later: with no question to ask, this panel is still being updated.
+        w.defer(cx, move |w, cx| {
+            suggest::agreed(helper, w, cx, move |w, cx| {
+                weak.update(cx, |this, cx| this.send(helper, what, w, cx))
+                    .ok();
+            })
+        });
+    }
+
+    fn send(&mut self, helper: Helper, what: Ask, w: &mut Window, cx: &mut Context<Self>) {
+        if self.asking.is_some() {
+            return;
+        }
+        self.asked += 1;
+        let id = self.asked;
+        self.asking = Some((id, what));
+        cx.notify();
+        let language = match crate::state::i18n(cx).lang() {
+            rumbo_i18n::Lang::Es => "Spanish",
+            rumbo_i18n::Lang::En => "English",
+        };
+        let at = suggest::Context::new(&self.repo, language, cx);
+        let work = cx.background_executor().spawn(async move {
+            match what {
+                Ask::Message => suggest::message(helper, &at).map(Answer::Message),
+                Ask::Plan => suggest::plan(helper, at).map(|p| Answer::Plan(Box::new(p))),
+            }
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = work.await;
+            this.update_in(cx, |this, w, cx| {
+                if this.asking != Some((id, what)) {
+                    return;
+                }
+                this.asking = None;
+                cx.notify();
+                let name = [("name", helper.name().into())];
+                let problem = match result {
+                    Ok(Answer::Message(text)) => {
+                        let old = this.message(cx);
+                        this.before = (old != Default::default()).then_some(old);
+                        return this.set_message(split_message(&text), w, cx);
+                    }
+                    Ok(Answer::Plan(plan)) => {
+                        this.planned = true;
+                        if plan.at.cards.failed {
+                            notify_info(w, t(cx, "split-no-jira"), cx);
+                        }
+                        return cx.emit(ChangesEvent::Plan(plan));
+                    }
+                    Err(Failed::Nothing) => t(cx, "suggest-nothing"),
+                    Err(Failed::NotNow) => t(cx, "split-not-now"),
+                    Err(Failed::Late) => ta(cx, "suggest-late", name),
+                    Err(Failed::Said(e)) => {
+                        format!("{}\n{e}", ta(cx, "suggest-failed", name))
+                    }
+                };
+                notify_info(w, problem, cx);
+                // Signed out since, perhaps.
+                suggest::look(true, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The icons before the summary (organize, suggest) and, over it, the
+    /// way back to what the person wrote; none when they turned them off or
+    /// have no such program.
+    fn render_suggest(&self, cx: &mut Context<Self>) -> Option<(Div, Option<Button>)> {
+        let helper = suggest::chosen(cx)?;
+        suggest::look(false, cx);
+        let state = suggest::state(helper, cx);
+        if self.amend || matches!(state, State::Unknown | State::Missing) {
+            return None;
+        }
+        let ready = state == State::Ready;
+        let asking = self.asking.map(|(_, what)| what);
+        let off = !ready || asking.is_some() || self.busy || self.work.is_empty();
+        let button = |what: Ask, cx: &mut Context<Self>| {
+            let name = [("name", helper.name().into())];
+            let (id, label, wait, about) = match what {
+                Ask::Message => ("suggest", "suggest", "suggest-asking", "suggest-tip"),
+                Ask::Plan => ("split", "split", "split-asking", "split-tip"),
+            };
+            let label = match what {
+                _ if asking == Some(what) => wait,
+                Ask::Plan if self.planned => "split-show",
+                _ => label,
+            };
+            let tip = if !ready {
+                {
+                    let command = ("command", helper.sign_in().into());
+                    ta(cx, "suggest-signed-out", [name[0].clone(), command])
+                }
+            } else if self.work.is_empty() {
+                t(cx, "nothing-to-commit")
+            } else {
+                ta(cx, about, name)
+            };
+            // Only an icon: its name goes here.
+            let label = t(cx, label);
+            let tip = format!("{label}\n{tip}\n{}", t(cx, "suggest-change"));
+            let icon = match what {
+                Ask::Message => crate::icons::SUGGEST,
+                Ask::Plan => crate::icons::BRANCH,
+            };
+            let theme = cx.theme();
+            let (fg, bg, primary) = (theme.foreground, theme.background, theme.primary);
+            // The other way round than the one beside it: white with a black
+            // icon in the dark themes, black with a white one in the light.
+            let inverted = ButtonCustomVariant::new(cx)
+                .color(fg)
+                .foreground(bg)
+                .hover(bg.opacity(0.15))
+                .active(bg.opacity(0.3));
+            let radius = theme.radius;
+            let waits = what == Ask::Plan && self.planned;
+            let button = Button::new(id)
+                .map(|b| match what {
+                    Ask::Message => b.outline(),
+                    Ask::Plan => b.custom(inverted),
+                })
+                .icon(icon)
+                .accessibility_label(label)
+                // As tall as the summary beside it.
+                .small()
+                .loading(asking == Some(what))
+                .disabled(off)
+                .on_click(cx.listener(move |this, _, w, cx| match what {
+                    Ask::Plan if this.planned => cx.emit(ChangesEvent::ShowPlan),
+                    _ => this.ask(what, w, cx),
+                }));
+            // Around it: a disabled button shows no tooltip.
+            div()
+                .flex_none()
+                .relative()
+                // The toolkit fills such a button with a faint tint only.
+                .when(what == Ask::Plan, |d| {
+                    d.rounded(radius)
+                        .bg(fg.opacity(if off { 0.4 } else { 1.0 }))
+                })
+                .id(SharedString::from(format!("{id}-tip")))
+                .child(button)
+                // A proposal waits behind it.
+                .when(waits, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(-3.0))
+                            .right(px(-3.0))
+                            .size(px(8.0))
+                            .rounded_full()
+                            .bg(primary),
+                    )
+                })
+                .tooltip(move |w, cx| {
+                    let tip = tip.clone();
+                    Tooltip::element(move |_, _| div().max_w(px(320.0)).child(tip.clone()))
+                        .build(w, cx)
+                })
+        };
+        let (plan, message) = (button(Ask::Plan, cx), button(Ask::Message, cx));
+        let undo = self.before.is_some().then(|| {
+            Button::new("suggest-undo")
+                .ghost()
+                .xsmall()
+                .label(t(cx, "suggest-undo"))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    if let Some(old) = this.before.take() {
+                        this.set_message(old, w, cx);
+                    }
+                }))
+        });
+        let icons = h_flex().flex_none().gap_1p5().child(plan).child(message);
+        Some((icons, undo))
     }
 
     // Rendering.
@@ -1372,14 +1637,23 @@ impl ChangesPanel {
                 [("keys", shortcut_text(m!("enter")).into())],
             ),
         };
+        let (suggest, undo) = self.render_suggest(cx).unzip();
         v_flex()
             .flex_none()
             .p_3()
             .gap_2()
-            .bg(bg)
+            .bg(crate::glass::reading(bg, cx))
             .border_t_1()
             .border_color(border)
-            .child(Input::new(&self.summary).small())
+            .children(undo.flatten().map(|undo| h_flex().child(undo)))
+            .child(
+                h_flex().gap_2().children(suggest).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.summary).small()),
+                ),
+            )
             .child(Textarea::new(&self.body))
             .child(
                 Checkbox::new("amend")
@@ -1478,7 +1752,7 @@ impl Render for ChangesPanel {
             // right.
             return h_flex()
                 .size_full()
-                .bg(bg)
+                .bg(crate::glass::surface(bg, cx))
                 .track_focus(&self.focus)
                 .key_context("ChangesList")
                 .on_action(cx.listener(Self::on_toggle))
@@ -1539,7 +1813,7 @@ impl Render for ChangesPanel {
         };
         v_flex()
             .size_full()
-            .bg(bg)
+            .bg(crate::glass::surface(bg, cx))
             .track_focus(&self.focus)
             .child(header)
             .child(content)

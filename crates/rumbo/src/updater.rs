@@ -281,7 +281,7 @@ pub fn ask_once(window: &mut Window, cx: &mut App) {
     let (title, body) = (t(cx, "update-ask-title"), t(cx, "update-ask-body"));
     let (yes, no) = (t(cx, "update-ask-yes"), t(cx, "update-ask-no"));
     let handle = window.window_handle();
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    crate::glass::open_alert(window, cx, move |alert, _, _| {
         alert
             .width(px(480.0))
             .title(SharedString::from(title.clone()))

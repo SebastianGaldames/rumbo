@@ -497,6 +497,23 @@ impl Login {
         Ok(list(&v, "issues").iter().filter_map(card_from).collect())
     }
 
+    /// The number of a project's newest card, 0 when it has none. The next
+    /// one usually follows it, but only Jira gives the number: the newest
+    /// may have been deleted, or someone may make one meanwhile.
+    pub fn last_number(&self, project: &str) -> Result<u64, AccountError> {
+        let only = projects_clause(&[project.to_string()]);
+        let Some(only) = only.strip_prefix("%20AND%20") else {
+            return Err(AccountError::Other(project.to_string()));
+        };
+        let v = self.get(&format!(
+            "/rest/api/3/search/jql?fields=summary&maxResults=1&jql=\
+             {only}%20ORDER%20BY%20key%20DESC"
+        ))?;
+        let key = list(&v, "issues").first().and_then(|i| text(&i["key"]));
+        let number = key.and_then(|k| k.rsplit_once('-')?.1.parse().ok());
+        Ok(number.unwrap_or(0))
+    }
+
     /// Where a card can go from where it is now.
     pub fn moves(&self, key: &str) -> Result<Vec<Move>, AccountError> {
         let v = self.get(&format!("/rest/api/3/issue/{key}/transitions"))?;

@@ -156,7 +156,7 @@ fn open_with(
         ),
     };
     let first = Cell::new(true);
-    window.open_alert_dialog(cx, move |alert, window, cx| {
+    crate::glass::open_alert(window, cx, move |alert, window, cx| {
         if first.replace(false) && !form.read(cx).from_github {
             let f = form.read(cx);
             let input = f.url.clone().unwrap_or_else(|| f.name.clone());

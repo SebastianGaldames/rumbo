@@ -19,6 +19,7 @@ use gpui_kit::*;
 
 use rumbo_core::account::{self, Account, AccountError, Connection, Owner, RepoInfo, Via};
 
+use crate::repo_view::account_menu::Connected;
 use crate::state::{i18n, settings, t, ta, update_settings};
 use crate::theme::base_blue;
 
@@ -192,6 +193,11 @@ impl GithubPicker {
     }
 
     fn checked(&mut self, c: Connection, select: Select, cx: &mut Context<Self>) {
+        // For the open repositories: who can commit in them may be another.
+        let now = Connected(c.accounts.iter().map(Account::id).collect());
+        if cx.try_global::<Connected>() != Some(&now) {
+            cx.set_global(now);
+        }
         let last = settings(cx).github_last.clone();
         let chosen = match &select {
             Select::Id(id) => c.find(id).cloned(),

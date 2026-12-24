@@ -128,12 +128,21 @@ pub fn watch(
     on_change: impl Fn(Changes) + Send + 'static,
 ) -> Result<RepoWatcher, Error> {
     let fail = |e: notify::Error| Error::Read(e.to_string());
-    let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-    let mut watcher = notify::recommended_watcher(tx).map_err(fail)?;
+    let (tx, rx) = mpsc::channel::<Changes>();
+    let common = common_dir(git_dir);
+    // Sorted out right where they arrive: a build writes thousands of files
+    // in `target`, and nothing else should wake up for them.
+    let places = (workdir.to_path_buf(), git_dir.to_path_buf(), common.clone());
+    let sort_out = move |event| {
+        let changes = event_changes(event, &places.0, &places.1, &places.2);
+        if changes.any() {
+            let _ = tx.send(changes);
+        }
+    };
+    let mut watcher = notify::recommended_watcher(sort_out).map_err(fail)?;
     watcher
         .watch(workdir, RecursiveMode::Recursive)
         .map_err(fail)?;
-    let common = common_dir(git_dir);
     if !git_dir.starts_with(workdir) {
         watcher
             .watch(git_dir, RecursiveMode::Recursive)
@@ -152,44 +161,38 @@ pub fn watch(
                 .map_err(fail)?;
         }
     }
-    let workdir: PathBuf = workdir.to_path_buf();
-    let git_dir: PathBuf = git_dir.to_path_buf();
     std::thread::Builder::new()
         .name("rumbo-watch".into())
-        .spawn(move || debounce(rx, &workdir, &git_dir, &common, on_change))
+        .spawn(move || debounce(rx, on_change))
         .map_err(|e| Error::Read(e.to_string()))?;
     Ok(RepoWatcher { _watcher: watcher })
 }
 
-fn debounce(
-    rx: mpsc::Receiver<notify::Result<notify::Event>>,
+fn event_changes(
+    event: notify::Result<notify::Event>,
     workdir: &Path,
     git_dir: &Path,
     common: &Path,
-    on_change: impl Fn(Changes),
-) {
-    let event_changes = |event: notify::Result<notify::Event>| {
-        let mut changes = Changes::default();
-        if let Ok(event) = event
-            && !event.kind.is_access()
-        {
-            for path in &event.paths {
-                let mut change = classify(path, workdir, git_dir);
-                if !change.any() && common != git_dir {
-                    // The main repository's index is not this worktree's.
-                    change.refs = classify(path, common, common).refs;
-                }
-                changes.add(change);
+) -> Changes {
+    let mut changes = Changes::default();
+    if let Ok(event) = event
+        && !event.kind.is_access()
+    {
+        for path in &event.paths {
+            let mut change = classify(path, workdir, git_dir);
+            if !change.any() && common != git_dir {
+                // The main repository's index is not this worktree's.
+                change.refs = classify(path, common, common).refs;
             }
+            changes.add(change);
         }
-        changes
-    };
+    }
+    changes
+}
+
+fn debounce(rx: mpsc::Receiver<Changes>, on_change: impl Fn(Changes)) {
     // Ends when the watcher is dropped and the channel closes.
-    while let Ok(event) = rx.recv() {
-        let mut pending = event_changes(event);
-        if !pending.any() {
-            continue;
-        }
+    while let Ok(mut pending) = rx.recv() {
         let started = Instant::now();
         loop {
             let left = MAX_WAIT.saturating_sub(started.elapsed());
@@ -197,7 +200,7 @@ fn debounce(
                 break;
             }
             match rx.recv_timeout(QUIET.min(left)) {
-                Ok(event) => pending.add(event_changes(event)),
+                Ok(changes) => pending.add(changes),
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }

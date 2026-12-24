@@ -14,7 +14,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use rumbo_core::forge::{RemoteUrl, git_remotes, kind_of_host, parse_remote_url};
+use rumbo_core::forge::{GitRemote, RemoteUrl, git_remotes, kind_of_host, parse_remote_url};
 
 use crate::editors::{self, Editor};
 use crate::state::{settings, t, ta, update_settings};
@@ -22,7 +22,12 @@ use crate::state::{settings, t, ta, update_settings};
 /// Where the repository lives on the web, from its remotes: only hosts
 /// known to have a page for each repository. Runs git.
 pub fn home_of(repo: &Path) -> Option<RemoteUrl> {
-    git_remotes(repo)
+    home_in(&git_remotes(repo))
+}
+
+/// The same, of remotes already read.
+pub fn home_in(remotes: &[GitRemote]) -> Option<RemoteUrl> {
+    remotes
         .iter()
         .filter_map(|r| parse_remote_url(&r.url))
         .find(|u| kind_of_host(&u.host, &[], &[]).is_some())

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -41,14 +41,20 @@ use crate::graph_paint::{self, CommitPaint, ROW_HEIGHT, graph_width};
 use crate::ops::{Choice, FormSpec, NameForm, choose, confirm, notify_ok, show_error, spawn_op};
 use crate::palette::{Mode as PaletteMode, Palette, PaletteEvent};
 use crate::pr_panel::{PrEvent, PrPanel};
+use crate::run_panel::{RunEvent, RunPanel};
 use crate::smooth::SmoothScroll as _;
+use crate::split_panel::{SplitEvent, SplitPanel};
 use crate::state::{i18n, log_timing, settings, t, ta, update_settings};
 use crate::theme::{author_color, initials, pending, slot_color};
 
+#[path = "account_menu.rs"]
+pub mod account_menu;
 #[path = "branch_col.rs"]
 mod branch_col;
 #[path = "graph_cols.rs"]
 mod graph_cols;
+#[path = "left_rail.rs"]
+mod left_rail;
 #[path = "pr_merge.rs"]
 mod pr_merge;
 #[path = "pr_ops.rs"]
@@ -57,6 +63,12 @@ mod pr_ops;
 mod repo_ops;
 #[path = "rewrite_ops.rs"]
 mod rewrite_ops;
+#[path = "run_ops.rs"]
+mod run_ops;
+#[path = "section_table.rs"]
+mod section_table;
+#[path = "split_ops.rs"]
+mod split_ops;
 #[path = "task_ops.rs"]
 mod task_ops;
 #[path = "toolbar.rs"]
@@ -70,6 +82,8 @@ struct Loaded {
     graph: Arc<Graph>,
     /// Branches to list first (see [`recent_branches`]).
     recent: Vec<usize>,
+    /// The commits the branches and tags point to, by id.
+    tips: HashMap<String, u32>,
 }
 
 /// Branches the left column always shows (the current one among them);
@@ -190,6 +204,9 @@ enum Right {
     Compare,
     History,
     PullRequest,
+    Run,
+    /// A plan of branches and commits, drawn in the middle meanwhile.
+    Split,
 }
 
 /// Left column sections, in order.
@@ -202,6 +219,8 @@ pub enum Section {
     Tags = 4,
     /// Shown (after the pull requests) only with a Jira account connected.
     Tasks = 5,
+    /// GitHub Actions, under the tags.
+    Actions = 6,
 }
 
 /// Whether the stash and the tags are unfolded, in every repository: they
@@ -233,15 +252,27 @@ pub struct RepoView {
     branch_filter: Entity<InputState>,
     filter: String,
     /// Unfolded sections; the stash and the tags are in [`Unfolded`].
-    open: [bool; 6],
+    open: [bool; 7],
+    /// The section shown as a table in the middle, instead of the graph.
+    table: Option<Section>,
+    table_filter: Entity<InputState>,
+    /// Its width on the last frame.
+    table_width: f32,
+    table_scroll: UniformListScrollHandle,
     detail: Entity<DetailPanel>,
     changes_panel: Entity<ChangesPanel>,
+    split_panel: Entity<SplitPanel>,
+    /// The plan in `split_panel`, drawn; `None` without one.
+    preview: Option<Rc<split_ops::Preview>>,
+    split_scroll: UniformListScrollHandle,
     conflicts_panel: Entity<ConflictsPanel>,
     compare_panel: Entity<ComparePanel>,
     history_panel: Entity<HistoryPanel>,
     pr_panel: Entity<PrPanel>,
     /// The pull request section: list, filter and forge.
     prs: pr_ops::Prs,
+    run_panel: Entity<RunPanel>,
+    runs: run_ops::Runs,
     /// The task section: the person's Jira cards.
     tasks: task_ops::Tasks,
     /// Who else wants to know when the card being deleted is gone.
@@ -270,6 +301,10 @@ pub struct RepoView {
     /// settings have it.
     labels_drag: Option<f32>,
     left_scroll: ScrollHandle,
+    /// The section being brought into view.
+    left_anchor: Option<(Section, ScrollAnchor)>,
+    /// The mouse is on the column's edge: the arrow to fold it shows.
+    left_edge: bool,
     /// Remote names and hosts, for the branch column's tooltips.
     remotes: Rc<Vec<(String, String)>>,
     /// Authors' pictures by email (lower case), when connected to GitHub.
@@ -281,6 +316,8 @@ pub struct RepoView {
     /// The picture of its owner on GitHub, once downloaded, and whose it is.
     owner_picture: Option<PathBuf>,
     owner_asked: Option<String>,
+    /// Who can commit here (see `account_menu`).
+    accounts: account_menu::Accounts,
     /// A menu open at a point (after a drop, or a "+N").
     popup: Option<branch_col::Popup>,
     /// Commits whose other branch labels are shown stacked under the
@@ -308,92 +345,113 @@ impl RepoView {
     pub fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx));
         let branch_filter = cx.new(|cx| InputState::new(window, cx));
+        let table_filter = cx.new(|cx| InputState::new(window, cx));
         let detail = cx.new(|cx| DetailPanel::new(path.clone(), cx));
         let changes_panel = cx.new(|cx| ChangesPanel::new(path.clone(), window, cx));
         let conflicts_panel = cx.new(|_| ConflictsPanel::new(path.clone()));
         let compare_panel = cx.new(|cx| ComparePanel::new(path.clone(), cx));
         let history_panel = cx.new(|cx| HistoryPanel::new(path.clone(), cx));
         let pr_panel = cx.new(|cx| PrPanel::new(path.clone(), window, cx));
-        let subscriptions =
-            vec![
-                cx.subscribe_in(&search, window, |this, input, event: &InputEvent, _, cx| {
+        let run_panel = cx.new(|_| RunPanel::new(path.clone()));
+        let split_panel = cx.new(|_| SplitPanel::new());
+        let subscriptions = vec![
+            cx.subscribe_in(&search, window, |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.query = input.read(cx).value().trim().to_lowercase();
+                    // The results show in the graph's place.
+                    if !this.query.is_empty() {
+                        this.table = None;
+                    }
+                    this.rebuild_items();
+                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(
+                &branch_filter,
+                window,
+                |this, input, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::Change) {
-                        this.query = input.read(cx).value().trim().to_lowercase();
-                        this.rebuild_items();
-                        this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        this.filter = input.read(cx).value().trim().to_lowercase();
                         cx.notify();
                     }
-                }),
-                cx.subscribe_in(
-                    &branch_filter,
-                    window,
-                    |this, input, event: &InputEvent, _, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            this.filter = input.read(cx).value().trim().to_lowercase();
-                            cx.notify();
-                        }
-                    },
-                ),
-                cx.subscribe(&detail, |this, _, event: &DetailEvent, cx| match event {
-                    DetailEvent::Close => this.close_panel(cx),
-                    DetailEvent::History(path) => this.show_history(path.clone(), cx),
-                }),
-                cx.subscribe_in(
-                    &conflicts_panel,
-                    window,
-                    |this, _, event: &ConflictsEvent, window, cx| match event {
-                        ConflictsEvent::Close => this.close_panel(cx),
-                        ConflictsEvent::Changed => this.reload(cx),
-                        ConflictsEvent::Continue => this.continue_operation(window, cx),
-                        ConflictsEvent::Abort => this.abort_operation(window, cx),
-                    },
-                ),
-                cx.subscribe(
-                    &compare_panel,
-                    |this, _, event: &CompareEvent, cx| match event {
-                        CompareEvent::Close => this.close_panel(cx),
-                        CompareEvent::Reveal(id) => {
-                            let id = id.clone();
-                            this.reveal_commit(&id, cx)
-                        }
-                    },
-                ),
-                cx.subscribe(
-                    &history_panel,
-                    |this, _, event: &HistoryEvent, cx| match event {
-                        HistoryEvent::Close => this.close_panel(cx),
-                        HistoryEvent::Reveal(id) => {
-                            let id = id.clone();
-                            this.reveal_commit(&id, cx)
-                        }
-                    },
-                ),
-                cx.subscribe_in(&pr_panel, window, |this, _, event: &PrEvent, window, cx| {
-                    match event {
-                        PrEvent::Close => this.close_panel(cx),
-                        PrEvent::Reveal(id) => {
-                            let id = id.clone();
-                            this.reveal_commit(&id, cx)
-                        }
-                        PrEvent::Checkout(n) => this.checkout_pr(*n, window, cx),
-                        PrEvent::Act(action) => this.act_on_pr(action.clone(), window, cx),
-                        PrEvent::Read => this.pr_was_read(cx),
-                        PrEvent::Merge => this.merge_pr(window, cx),
-                        PrEvent::Edit => this.edit_pr(window, cx),
-                        PrEvent::DeleteBranch => this.delete_pr_branch(window, cx),
-                        PrEvent::Rerun(runs) => this.rerun_checks(runs.clone(), window, cx),
+                },
+            ),
+            cx.subscribe(&table_filter, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.table_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&detail, |this, _, event: &DetailEvent, cx| match event {
+                DetailEvent::Close => this.close_panel(cx),
+                DetailEvent::History(path) => this.show_history(path.clone(), cx),
+            }),
+            cx.subscribe_in(
+                &conflicts_panel,
+                window,
+                |this, _, event: &ConflictsEvent, window, cx| match event {
+                    ConflictsEvent::Close => this.close_panel(cx),
+                    ConflictsEvent::Changed => this.reload(cx),
+                    ConflictsEvent::Continue => this.continue_operation(window, cx),
+                    ConflictsEvent::Abort => this.abort_operation(window, cx),
+                },
+            ),
+            cx.subscribe(
+                &compare_panel,
+                |this, _, event: &CompareEvent, cx| match event {
+                    CompareEvent::Close => this.close_panel(cx),
+                    CompareEvent::Reveal(id) => {
+                        let id = id.clone();
+                        this.reveal_commit(&id, cx)
                     }
-                }),
-                cx.subscribe(
-                    &changes_panel,
-                    |this, _, event: &ChangesEvent, cx| match event {
-                        ChangesEvent::Changed { full: true } => this.reload(cx),
-                        ChangesEvent::Changed { full: false } => this.refresh_changes(cx),
-                        ChangesEvent::Close => this.close_panel(cx),
-                        ChangesEvent::History(path) => this.show_history(path.clone(), cx),
-                    },
-                ),
-            ];
+                },
+            ),
+            cx.subscribe(
+                &history_panel,
+                |this, _, event: &HistoryEvent, cx| match event {
+                    HistoryEvent::Close => this.close_panel(cx),
+                    HistoryEvent::Reveal(id) => {
+                        let id = id.clone();
+                        this.reveal_commit(&id, cx)
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &run_panel,
+                window,
+                |this, _, event: &RunEvent, window, cx| this.on_run_event(event, window, cx),
+            ),
+            cx.subscribe_in(
+                &pr_panel,
+                window,
+                |this, _, event: &PrEvent, window, cx| match event {
+                    PrEvent::Close => this.close_panel(cx),
+                    PrEvent::Reveal(id) => {
+                        let id = id.clone();
+                        this.reveal_commit(&id, cx)
+                    }
+                    PrEvent::Checkout(n) => this.checkout_pr(*n, window, cx),
+                    PrEvent::Act(action) => this.act_on_pr(action.clone(), window, cx),
+                    PrEvent::Read => this.pr_was_read(cx),
+                    PrEvent::Merge => this.merge_pr(window, cx),
+                    PrEvent::Edit => this.edit_pr(window, cx),
+                    PrEvent::DeleteBranch => this.delete_pr_branch(window, cx),
+                    PrEvent::Rerun(runs) => this.rerun_checks(runs.clone(), window, cx),
+                },
+            ),
+            cx.subscribe_in(
+                &changes_panel,
+                window,
+                |this, _, event: &ChangesEvent, w, cx| this.on_changes_event(event, w, cx),
+            ),
+            cx.subscribe_in(
+                &split_panel,
+                window,
+                |this, _, event: &SplitEvent, w, cx| this.on_split_event(event, w, cx),
+            ),
+            cx.observe_global::<account_menu::Connected>(|this, cx| this.ask_accounts(true, cx)),
+        ];
         Self {
             path,
             focus: cx.focus_handle(),
@@ -410,14 +468,23 @@ impl RepoView {
             query: String::new(),
             branch_filter,
             filter: String::new(),
-            open: [true, true, false, false, false, false],
+            open: [true, true, false, false, false, false, false],
+            table: None,
+            table_filter,
+            table_width: 0.0,
+            table_scroll: UniformListScrollHandle::new(),
             detail,
             changes_panel,
+            split_panel,
+            preview: None,
+            split_scroll: UniformListScrollHandle::new(),
             conflicts_panel,
             compare_panel,
             history_panel,
             pr_panel,
             prs: pr_ops::Prs::default(),
+            run_panel,
+            runs: run_ops::Runs::default(),
             tasks: task_ops::Tasks::default(),
             after_task_delete: None,
             right: Right::Detail,
@@ -436,12 +503,15 @@ impl RepoView {
             resizable: cx.new(|_| ResizableState::default()),
             labels_drag: None,
             left_scroll: ScrollHandle::new(),
+            left_anchor: None,
+            left_edge: false,
             remotes: Rc::new(Vec::new()),
             avatars: Rc::new(HashMap::new()),
             avatars_asked: false,
             home: None,
             owner_picture: None,
             owner_asked: None,
+            accounts: Default::default(),
             popup: None,
             expanded_labels: HashSet::new(),
             watcher: None,
@@ -522,7 +592,7 @@ impl RepoView {
                     let github_repo = remotes
                         .iter()
                         .find_map(|r| rumbo_core::avatars::github_repo(&r.url));
-                    let home = crate::open_in::home_of(&snap.summary.path);
+                    let home = crate::open_in::home_in(&remotes);
                     let extra = Extra {
                         github_repo,
                         home,
@@ -594,6 +664,7 @@ impl RepoView {
     fn set_home(&mut self, home: Option<RemoteUrl>, cx: &mut Context<Self>) {
         let owner = home.as_ref().and_then(crate::open_in::github_owner);
         self.home = home;
+        self.ask_accounts(false, cx);
         if self.owner_asked == owner {
             return;
         }
@@ -704,14 +775,17 @@ impl RepoView {
             && on_remote(&l.snap) != on_remote(&snap)
         {
             self.remote_moved(cx);
+            self.runs_moved(cx);
         }
         self.changes = Rc::new(snap.changes.clone());
         self.work = Rc::new(snap.work.clone());
         let recent = recent_branches(&snap);
+        let tips = section_table::tips(&snap);
         self.loaded = Some(Rc::new(Loaded {
             snap,
             graph: Arc::new(graph),
             recent,
+            tips,
         }));
         self.status = Status::Ready;
         self.expanded.clear();
@@ -733,8 +807,11 @@ impl RepoView {
                 self.rebuild_items();
             }
         }
-        self.update_changes_panel(cx);
+        self.update_changes_panel(true, cx);
         self.update_conflicts(cx);
+        if self.preview.is_some() {
+            self.draw_plan(cx);
+        }
     }
 
     /// Tells the conflicts panel which files are still conflicted.
@@ -770,16 +847,20 @@ impl RepoView {
             .is_some_and(|l| l.snap.summary.head.is_some())
     }
 
-    fn update_changes_panel(&mut self, cx: &mut Context<Self>) {
+    /// `moved`: what the changes are compared with may be another commit.
+    fn update_changes_panel(&mut self, moved: bool, cx: &mut Context<Self>) {
         let (work, has_head) = (self.work.clone(), self.has_head());
         self.changes_panel
-            .update(cx, |p, cx| p.set_work(work, has_head, cx));
+            .update(cx, |p, cx| p.set_work(work, has_head, moved, cx));
     }
 
     fn start_watching(&mut self, summary: &RepoSummary, cx: &mut Context<Self>) {
-        let (tx, rx) = mpsc::channel::<Changes>();
+        /// Between reads while the person is in another window: an AI or a
+        /// build may be writing without a pause.
+        const BEHIND: Duration = Duration::from_millis(1500);
+        let (tx, rx) = async_channel::unbounded::<Changes>();
         match rumbo_core::watch::watch(&summary.path, &summary.git_dir, move |c| {
-            let _ = tx.send(c);
+            let _ = tx.try_send(c);
         }) {
             Ok(w) => self.watcher = Some(w),
             Err(e) => {
@@ -788,11 +869,11 @@ impl RepoView {
             }
         }
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
-                let mut changes = Changes::default();
+            // Ends when the watcher is dropped with the view.
+            while let Ok(mut changes) = rx.recv().await {
+                if cx.update(|cx| cx.active_window().is_none()) {
+                    cx.background_executor().timer(BEHIND).await;
+                }
                 while let Ok(c) = rx.try_recv() {
                     changes.refs |= c.refs;
                     changes.files |= c.files;
@@ -834,7 +915,7 @@ impl RepoView {
                 // The diff on screen may be stale even if the list is not.
                 let same = *this.work == work;
                 this.work = Rc::new(work);
-                this.update_changes_panel(cx);
+                this.update_changes_panel(false, cx);
                 this.update_conflicts(cx);
                 if same {
                     return;
@@ -910,7 +991,7 @@ impl RepoView {
         };
         match &sel {
             Sel::Uncommitted => {
-                self.update_changes_panel(cx);
+                self.update_changes_panel(true, cx);
                 self.right = Right::Changes;
                 self.panel_open = true;
             }
@@ -1013,8 +1094,13 @@ impl RepoView {
         cx.notify();
     }
 
-    /// Selects a commit by id, opening its fold if it is in one.
+    /// Selects a commit by id, opening its fold if it is in one. With
+    /// `scroll` it is to be seen in the graph, which takes a table's place.
     fn select_commit_id(&mut self, id: &str, scroll: bool, cx: &mut Context<Self>) {
+        if scroll {
+            self.table = None;
+            cx.notify();
+        }
         let Some(loaded) = self.loaded.clone() else {
             return;
         };
@@ -1068,7 +1154,8 @@ impl RepoView {
 
     fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
         let len = self.items.len();
-        if len == 0 {
+        // The keys move through the graph: not behind a table.
+        if len == 0 || self.table.is_some() {
             return;
         }
         let next = match self.selected_index() {
@@ -1114,6 +1201,10 @@ impl RepoView {
             self.set_big(false, cx);
             return;
         }
+        // The panel first, then the table under it.
+        if self.table.is_some() && !self.panel_open {
+            return self.close_table(window, cx);
+        }
         if !self.query.is_empty() {
             self.search.update(cx, |s, cx| s.set_value("", window, cx));
             self.query.clear();
@@ -1149,6 +1240,10 @@ impl RepoView {
     }
 
     pub fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if section != Section::Changes {
+            self.fold_left(false, cx);
+            self.scroll_to_section(section, window, cx);
+        }
         self.set_open(section, true, cx);
         match section {
             Section::Changes => {
@@ -1159,6 +1254,7 @@ impl RepoView {
             Section::Branches => self.branch_filter.update(cx, |s, cx| s.focus(window, cx)),
             Section::PullRequests => self.show_prs(cx),
             Section::Tasks => self.ensure_tasks(cx),
+            Section::Actions => self.ensure_runs(cx),
             _ => {}
         }
         cx.notify();
@@ -1171,7 +1267,7 @@ impl RepoView {
             self.select(Sel::Uncommitted, true, cx);
         } else {
             self.selected = None;
-            self.update_changes_panel(cx);
+            self.update_changes_panel(true, cx);
             self.right = Right::Changes;
             self.panel_open = true;
             cx.notify();
@@ -2093,7 +2189,10 @@ impl RepoView {
         let theme = cx.theme();
         let open = self.is_open(section, cx);
         let (muted_fg, hover, muted) = (theme.muted_foreground, theme.list_hover, theme.muted);
-        let header = h_flex().id(("section", section as usize));
+        let anchor = self.left_anchor.as_ref().filter(|(s, _)| *s == section);
+        let header = h_flex()
+            .id(("section", section as usize))
+            .anchor_scroll(anchor.map(|(_, a)| a.clone()));
         let header = if section == Section::PullRequests {
             self.pr_drop(header, cx)
         } else {
@@ -2114,6 +2213,9 @@ impl RepoView {
                 }
                 if section == Section::PullRequests && this.open[section as usize] {
                     this.ensure_prs(cx);
+                }
+                if section == Section::Actions && this.open[section as usize] {
+                    this.ensure_runs(cx);
                 }
                 if section == Section::Tasks && this.open[section as usize] {
                     this.ensure_tasks(cx);
@@ -2148,38 +2250,48 @@ impl RepoView {
                         .child(c.to_string()),
                 )
             })
-            .when(section == Section::Stash && self.loaded.is_some(), |d| {
-                d.child(
-                    Button::new("new-stash")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Plus)
-                        .tooltip(t(cx, "stash-save-title"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.save_stash(window, cx)
-                        })),
-                )
+            // The cards have their board instead.
+            .when(!matches!(section, Section::Changes | Section::Tasks), |d| {
+                d.child(self.table_button(section, cx))
             })
-            .when(section == Section::PullRequests, |d| {
-                d.children(self.pr_header_buttons(cx))
-            })
-            .when(section == Section::Tasks, |d| {
-                d.children(self.task_header_buttons(cx))
-            })
-            .when(section == Section::Branches && self.loaded.is_some(), |d| {
-                d.child(
-                    Button::new("new-branch")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Plus)
-                        .tooltip(t(cx, "branch-new"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.new_branch(None, window, cx)
-                        })),
-                )
-            })
+            .children(self.section_buttons(section, cx))
+    }
+
+    /// What can be done from a section's header, besides unfolding it.
+    fn section_buttons(&self, section: Section, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.loaded.is_none() && section != Section::Tasks {
+            return Vec::new();
+        }
+        match section {
+            Section::Stash => vec![
+                Button::new("new-stash")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .tooltip(t(cx, "stash-save-title"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.save_stash(window, cx)
+                    }))
+                    .into_any_element(),
+            ],
+            Section::Branches => vec![
+                Button::new("new-branch")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .tooltip(t(cx, "branch-new"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.new_branch(None, window, cx)
+                    }))
+                    .into_any_element(),
+            ],
+            Section::PullRequests => self.pr_header_buttons(cx),
+            Section::Actions => vec![self.run_header_button(cx).into_any_element()],
+            Section::Tasks => self.task_header_buttons(cx),
+            Section::Changes | Section::Tags => Vec::new(),
+        }
     }
 
     fn branch_row(
@@ -2328,30 +2440,31 @@ impl RepoView {
                     .child(strings.ago(stash.time)),
             )
             .context_menu(move |menu, _, cx| {
-                let item = |label: &str| PopupMenuItem::new(t(cx, label));
-                let on = |f: fn(&mut Self, Stash, &mut Window, &mut Context<Self>)| {
-                    let (weak, stash) = (weak.clone(), menu_stash.clone());
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        let stash = stash.clone();
-                        weak.update(cx, |this, cx| f(this, stash, window, cx)).ok();
-                    }
-                };
-                menu.item(
-                    item("stash-apply")
-                        .on_click(on(|this, s, w, cx| this.apply_stash(s, false, w, cx))),
-                )
-                .item(
-                    item("stash-pop")
-                        .on_click(on(|this, s, w, cx| this.apply_stash(s, true, w, cx))),
-                )
-                .item(item("stash-view").on_click(on(|this, s, _, cx| this.show_stash(&s, cx))))
-                .separator()
-                .item(item("stash-drop").on_click(on(|this, s, w, cx| this.drop_stash(s, w, cx))))
+                Self::stash_menu(weak.clone(), menu_stash.clone(), menu, cx)
             })
     }
 
+    /// What can be done with a stash.
+    fn stash_menu(weak: WeakEntity<Self>, stash: Stash, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let item = |label: &str| PopupMenuItem::new(t(cx, label));
+        let on = |f: fn(&mut Self, Stash, &mut Window, &mut Context<Self>)| {
+            let (weak, stash) = (weak.clone(), stash.clone());
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let stash = stash.clone();
+                weak.update(cx, |this, cx| f(this, stash, window, cx)).ok();
+            }
+        };
+        menu.item(
+            item("stash-apply").on_click(on(|this, s, w, cx| this.apply_stash(s, false, w, cx))),
+        )
+        .item(item("stash-pop").on_click(on(|this, s, w, cx| this.apply_stash(s, true, w, cx))))
+        .item(item("stash-view").on_click(on(|this, s, _, cx| this.show_stash(&s, cx))))
+        .separator()
+        .item(item("stash-drop").on_click(on(|this, s, w, cx| this.drop_stash(s, w, cx))))
+    }
+
     /// The bar over the graph while a merge or rebase waits for conflicts.
-    fn render_banner(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_banner(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let (warning, fg, muted_fg) = (theme.warning, theme.foreground, theme.muted_foreground);
         let key = operation_key(self.op_state.as_ref());
@@ -2640,22 +2753,42 @@ impl RepoView {
             }
         }
 
-        div()
+        // GitHub Actions (only asked for once the section is opened). The
+        // count is of what is not over, known while it is open.
+        let actions = self.open[Section::Actions as usize];
+        col = col.child(self.section_header(
+            Section::Actions,
+            t(cx, "section-runs"),
+            actions.then(|| self.runs.active()),
+            cx,
+        ));
+        if actions {
+            col = col.children(self.render_runs(cx));
+        }
+
+        v_flex()
             .relative()
             .size_full()
-            .bg(sidebar)
+            .bg(crate::glass::surface(sidebar, cx))
             .border_r_1()
             .border_color(border)
             .child(
                 div()
-                    .id("left")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.left_scroll)
-                    .px_1()
-                    .child(col),
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("left")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.left_scroll)
+                            .px_1()
+                            .child(col),
+                    )
+                    .smooth_scrollbar(&self.left_scroll),
             )
-            .smooth_scrollbar(&self.left_scroll)
+            .child(self.edge_arrow(cx))
     }
 
     fn render_rows(
@@ -2962,8 +3095,18 @@ impl RepoView {
             theme.border,
             theme.danger,
         );
-        let mut center = v_flex().size_full().bg(bg);
+        let mut center = v_flex().size_full().bg(crate::glass::surface(bg, cx));
         let loaded = self.loaded.clone();
+        if let Some(preview) = self.render_preview(cx) {
+            return center.child(preview);
+        }
+        if let Some(section) = self.table {
+            if self.in_conflict() && loaded.is_some() {
+                center = center.child(self.render_banner(cx).mb_2());
+            }
+            let table = self.render_table(section, cx);
+            return center.child(div().flex_1().min_h_0().child(table));
+        }
         let strip = h_flex()
             .flex_none()
             .px_4()
@@ -3098,6 +3241,8 @@ impl RepoView {
             Right::Compare => self.compare_panel.clone().into_any_element(),
             Right::History => self.history_panel.clone().into_any_element(),
             Right::PullRequest => self.pr_panel.clone().into_any_element(),
+            Right::Run => self.run_panel.clone().into_any_element(),
+            Right::Split => self.split_panel.clone().into_any_element(),
         }
     }
 }
@@ -3123,9 +3268,14 @@ impl Render for RepoView {
                 .update(cx, |s, cx| s.set_placeholder(a, window, cx));
             self.search
                 .update(cx, |s, cx| s.set_placeholder(b, window, cx));
+            let c = t(cx, "table-filter");
+            self.table_filter
+                .update(cx, |s, cx| s.set_placeholder(c, window, cx));
         }
         let toolbar = self.render_toolbar(window, cx);
-        let left = self.render_left(cx);
+        let folded = self.left_folded(cx);
+        let rail = folded.then(|| self.render_rail(cx));
+        let left = (!folded).then(|| self.render_left(cx));
         let center = self.render_center(cx);
         let border = cx.theme().border;
         div()
@@ -3154,6 +3304,9 @@ impl Render for RepoView {
             )
             .on_action(
                 cx.listener(|this, _: &ShowTasks, w, cx| this.show_section(Section::Tasks, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowRuns, w, cx| this.show_section(Section::Actions, w, cx)),
             )
             .on_action(cx.listener(Self::on_stage_all))
             .on_action(cx.listener(Self::on_commit))
@@ -3206,36 +3359,44 @@ impl Render for RepoView {
             .flex_col()
             .child(toolbar)
             .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("repo")
-                        .with_state(&self.resizable)
-                        .child(
-                            resizable_panel()
-                                .size(px(250.0))
-                                .size_range(px(180.0)..px(480.0))
-                                .fixed()
-                                .child(left),
-                        )
-                        .child(resizable_panel().child(center))
-                        .child(
-                            resizable_panel()
-                                .size(px(460.0))
-                                // The commit box needs room: a narrower panel
-                                // would cut its button.
-                                .size_range(px(420.0)..px(2400.0))
-                                .fixed()
-                                .visible(self.panel_open && !self.diff_big)
-                                .when(!self.diff_big, |d| {
-                                    d.child(
-                                        div()
-                                            .size_full()
-                                            .border_l_1()
-                                            .border_color(border)
-                                            .child(self.right_panel()),
-                                    )
-                                }),
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .children(rail)
+                    .child(
+                        div().flex_1().min_w_0().h_full().child(
+                            h_resizable("repo")
+                                .with_state(&self.resizable)
+                                .child(
+                                    resizable_panel()
+                                        .size(px(250.0))
+                                        .size_range(px(180.0)..px(480.0))
+                                        .fixed()
+                                        .visible(!folded)
+                                        .children(left),
+                                )
+                                .child(resizable_panel().child(center))
+                                .child(
+                                    resizable_panel()
+                                        .size(px(460.0))
+                                        // The commit box needs room: a narrower panel
+                                        // would cut its button.
+                                        .size_range(px(420.0)..px(2400.0))
+                                        .fixed()
+                                        .visible(self.panel_open && !self.diff_big)
+                                        .when(!self.diff_big, |d| {
+                                            d.child(
+                                                div()
+                                                    .size_full()
+                                                    .border_l_1()
+                                                    .border_color(border)
+                                                    .child(self.right_panel()),
+                                            )
+                                        }),
+                                ),
                         ),
-                ),
+                    ),
             )
             .when(self.diff_big && self.panel_open, |d| {
                 d.child(

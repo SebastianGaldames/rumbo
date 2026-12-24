@@ -88,7 +88,7 @@ impl Render for StartView {
                 .rounded_lg()
                 .border_1()
                 .border_color(border)
-                .bg(card)
+                .bg(crate::glass::reading(card, cx))
                 .overflow_hidden()
         };
 
@@ -225,7 +225,7 @@ impl Render for StartView {
         v_flex()
             .id("start")
             .size_full()
-            .bg(bg)
+            .bg(crate::glass::surface(bg, cx))
             .text_color(fg)
             .overflow_y_scroll()
             .items_center()

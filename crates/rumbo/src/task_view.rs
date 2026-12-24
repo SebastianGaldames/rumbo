@@ -13,8 +13,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -71,7 +70,7 @@ pub struct TaskView {
 /// Opens a card. `changed` runs after each change made here.
 pub fn open(login: Login, key: String, changed: Done, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| TaskView::new(login, key, changed, window, cx));
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::glass::open_dialog(window, cx, move |dialog, window, cx| {
         let height = (window.viewport_size().height * 0.75).min(px(760.0));
         let on_cancel = view.clone();
         dialog

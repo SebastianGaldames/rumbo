@@ -123,3 +123,104 @@ fn refuses_before_asking() {
     assert!(fails(json!({ "numbers": [42, 42], "action": "close" })).contains("twice"));
     assert!(fails(json!({ "numbers": [42], "action": "reopen" })).contains("is open"));
 }
+
+#[test]
+fn merges_alone_only_where_chosen_and_never_into_main() {
+    let (f, repo, forge) = stack("free");
+    let mut own = Settings::default();
+    own.add_recent(repo.clone());
+    own.set_ai_step(Some(&repo), AiStep::Merge, true);
+    let free = |numbers: Value, action: &str, s: &Settings| {
+        let args =
+            json!({ "numbers": numbers, "action": action, "text": "x", "delete_branch": false });
+        plan_in(&repo, forge.clone(), &args, s).unwrap().free(s)
+    };
+    let clean = |file: &str| {
+        save(f.0.join("fake/gh").join(file), |v| {
+            v["statusCheckRollup"] = json!([]);
+            v["reviewDecision"] = "".into();
+        });
+    };
+    clean("pr-view-41.json");
+    clean("pr-view-42.json");
+    // 41 goes into feature/dark-mode, 42 into main.
+    assert!(free(json!([41]), "merge", &own));
+    assert!(!free(json!([42]), "merge", &own), "main");
+    assert!(!free(json!([42, 41]), "merge", &own), "one goes into main");
+    assert!(!free(json!([41]), "comment", &own));
+    assert!(!free(json!([41]), "close", &own));
+    assert!(!free(json!([41]), "merge", &Settings::default()));
+    save(f.0.join("fake/gh/pr-view-41.json"), |v| {
+        v["reviewDecision"] = "CHANGES_REQUESTED".into();
+    });
+    assert!(!free(json!([41]), "merge", &own), "changes requested");
+    save(f.0.join("fake/gh/pr-view-41.json"), |v| {
+        v["reviewDecision"] = "".into();
+        v["statusCheckRollup"] = json!([{ "__typename": "CheckRun", "name": "test",
+            "status": "COMPLETED", "conclusion": "FAILURE" }]);
+    });
+    assert!(!free(json!([41]), "merge", &own), "failed checks");
+}
+
+#[test]
+fn each_action_has_its_switch() {
+    let (f, repo, forge) = stack("switches");
+    let on = |step: AiStep| {
+        let mut s = Settings::default();
+        s.add_recent(repo.clone());
+        s.set_ai_step(Some(&repo), step, true);
+        s
+    };
+    let free = |step: AiStep, args: Value| {
+        let s = on(step);
+        plan_in(&repo, forge.clone(), &args, &s).unwrap().free(&s)
+    };
+    let one = |action: &str| {
+        json!({ "numbers": [41], "action": action, "text": "x",
+            "base": "other" })
+    };
+    let change = |v: Value| {
+        save(f.0.join("fake/gh/pr-view-41.json"), |pr| {
+            for (key, value) in v.as_object().unwrap() {
+                pr[key] = value.clone();
+            }
+        });
+    };
+    change(json!({ "statusCheckRollup": [], "reviewDecision": "" }));
+    for (action, step) in [
+        ("comment", AiStep::Comment),
+        ("edit", AiStep::Edit),
+        ("retarget", AiStep::Edit),
+        ("draft", AiStep::Edit),
+        ("ready", AiStep::Edit),
+        ("approve", AiStep::Review),
+        ("request_changes", AiStep::Review),
+        ("close", AiStep::Close),
+    ] {
+        for other in AiStep::ALL {
+            assert_eq!(
+                free(other, one(action)),
+                other == step,
+                "{action} {other:?}"
+            );
+        }
+    }
+    let mut args = one("retarget");
+    args["base"] = "main".into();
+    assert!(!free(AiStep::Edit, args), "into main");
+    let mut args = one("close");
+    args["delete_branch"] = true.into();
+    assert!(!free(AiStep::Close, args), "a branch not merged");
+    change(
+        json!({ "statusCheckRollup": [{ "__typename": "CheckRun", "name": "test",
+        "status": "COMPLETED", "conclusion": "FAILURE",
+        "detailsUrl": "https://github.com/example/demo/actions/runs/7/job/8" }] }),
+    );
+    assert!(!free(AiStep::Review, one("approve")), "failed checks");
+    assert!(free(AiStep::Rerun, one("rerun")));
+    change(json!({ "state": "CLOSED" }));
+    assert!(free(AiStep::Close, one("reopen")));
+    assert!(!free(AiStep::Delete, one("delete_branch")), "not merged");
+    change(json!({ "state": "MERGED" }));
+    assert!(free(AiStep::Delete, one("delete_branch")));
+}

@@ -4,15 +4,18 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rumbo_config::ThemeChoice;
+use rumbo_config::{RonTheme, ThemeChoice};
 use rumbo_core::tasks::{self, DEFAULT_BRANCH_FORMAT};
 use rumbo_i18n::Lang;
 
 use crate::branch_prefix;
+use crate::glass;
 use crate::state::{i18n, settings, t, ta, update_settings};
 use crate::theme::base_blue;
 use crate::workspace::Workspace;
@@ -26,11 +29,48 @@ const PRESETS: [(&str, &str); 2] = [
 
 pub struct SettingsView {
     workspace: WeakEntity<Workspace>,
+    /// The opacity of the glass, and the least it was made with.
+    opacity: Option<(u32, Entity<SliderState>, Subscription)>,
 }
 
 impl SettingsView {
     pub fn new(workspace: WeakEntity<Workspace>) -> Self {
-        Self { workspace }
+        Self {
+            workspace,
+            opacity: None,
+        }
+    }
+
+    /// The opacity slider; made again when the least to choose changes.
+    fn opacity_slider(&mut self, cx: &mut Context<Self>) -> Entity<SliderState> {
+        let glass = glass::current(cx);
+        let least = glass.least();
+        if let Some((made, slider, _)) = &self.opacity
+            && *made == least
+        {
+            return slider.clone();
+        }
+        let slider = cx.new(|_| {
+            SliderState::new()
+                .min(least as f32)
+                .max(100.0)
+                .step(1.0)
+                .default_value(glass.opacity() as f32)
+        });
+        // Seen while dragging, saved when let go.
+        let sub = cx.subscribe(&slider, |_, _, e: &SliderEvent, cx| {
+            match e {
+                SliderEvent::Change(v) => glass::preview(v.end().round() as u32, cx),
+                SliderEvent::Release(v) => {
+                    let opacity = v.end().round() as u32;
+                    update_settings(cx, |s| s.glass_opacity = Some(opacity));
+                    glass::preview(opacity, cx);
+                }
+            }
+            cx.notify();
+        });
+        self.opacity = Some((least, slider.clone(), sub));
+        slider
     }
 }
 
@@ -166,7 +206,7 @@ impl TaskSettings {
                     .rounded_lg()
                     .border_1()
                     .border_color(border)
-                    .bg(card)
+                    .bg(crate::glass::reading(card, cx))
                     .when(!chips.is_empty(), |d| {
                         d.child(h_flex().flex_wrap().gap_2().children(chips))
                     })
@@ -224,6 +264,8 @@ impl TaskSettings {
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let glass = glass::current(cx);
+        let slider = glass.theme.map(|_| self.opacity_slider(cx));
         let theme = cx.theme();
         let (muted_fg, border, fg, card) = (
             theme.muted_foreground,
@@ -242,7 +284,7 @@ impl Render for SettingsView {
                 .rounded_lg()
                 .border_1()
                 .border_color(border)
-                .bg(card)
+                .bg(crate::glass::reading(card, cx))
                 .overflow_hidden()
         };
         // A setting: what it is on the left, its control on the right.
@@ -275,7 +317,10 @@ impl Render for SettingsView {
         let theme_bar = TabBar::new("settings-theme")
             .segmented()
             .small()
-            .selected_index(choices.iter().position(|c| *c == current).unwrap_or(0))
+            // None is marked while a RON theme is on.
+            .when(glass.theme.is_none(), |bar| {
+                bar.selected_index(choices.iter().position(|c| *c == current).unwrap_or(0))
+            })
             .on_click(move |ix: &usize, window, cx| {
                 if let Some(choice) = choices.get(*ix).copied() {
                     workspace
@@ -302,6 +347,33 @@ impl Render for SettingsView {
                     .prefix(div().pl_2().child(Icon::new(IconName::Moon).xsmall()))
                     .label(t(cx, "settings-theme-dark")),
             );
+        let workspace = self.workspace.clone();
+        let rons = [RonTheme::Glass, RonTheme::DarkGlass];
+        let ron_bar = TabBar::new("settings-ron-theme")
+            .segmented()
+            .small()
+            .when_some(
+                rons.iter().position(|r| Some(*r) == glass.theme),
+                |bar, ix| bar.selected_index(ix),
+            )
+            .on_click(move |ix: &usize, window, cx| {
+                if let Some(ron) = rons.get(*ix).copied() {
+                    workspace
+                        .update(cx, |w, cx| w.set_ron_theme(ron, window, cx))
+                        .ok();
+                }
+            })
+            .children(rons.map(|ron| {
+                let dark = glass::is_dark(ron);
+                let (icon, name) = if dark {
+                    (IconName::Moon, "settings-ron-dark-glass")
+                } else {
+                    (IconName::Sun, "settings-ron-glass")
+                };
+                Tab::new()
+                    .prefix(div().pl_2().child(Icon::new(icon).xsmall()))
+                    .label(t(cx, name))
+            }));
         let workspace = self.workspace.clone();
         // Each language is named in its own words.
         let lang_bar = TabBar::new("settings-language")
@@ -366,15 +438,55 @@ impl Render for SettingsView {
         } else {
             div().into_any_element()
         };
-        group()
+        let themes = group().child(row(
+            true,
+            t(cx, "settings-theme"),
+            t(cx, "settings-theme-about"),
+            theme_bar.into_any_element(),
+        ));
+        let ron = group()
             .child(row(
                 true,
-                t(cx, "settings-theme"),
-                t(cx, "settings-theme-about"),
-                theme_bar.into_any_element(),
+                t(cx, "settings-ron-style"),
+                t(cx, "settings-ron-about"),
+                ron_bar.into_any_element(),
             ))
+            .when_some(slider, |d, slider| {
+                d.child(row(
+                    false,
+                    t(cx, "settings-ron-opacity"),
+                    t(cx, "settings-ron-opacity-about"),
+                    h_flex()
+                        .gap_3()
+                        .child(div().w(px(180.0)).child(
+                            Slider::new(&slider).accessibility_label(t(cx, "settings-ron-opacity")),
+                        ))
+                        .child(
+                            div()
+                                .w(px(40.0))
+                                .text_right()
+                                .text_sm()
+                                .child(format!("{}%", glass.opacity())),
+                        )
+                        .into_any_element(),
+                ))
+                .child(row(
+                    false,
+                    t(cx, "settings-ron-text"),
+                    t(cx, "settings-ron-text-about"),
+                    Switch::new("settings-ron-text")
+                        .checked(glass.text_first)
+                        .accessibility_label(t(cx, "settings-ron-text"))
+                        .on_click(|on: &bool, _, cx| {
+                            update_settings(cx, |s| s.glass_free = !*on);
+                            glass::adjust(cx);
+                        })
+                        .into_any_element(),
+                ))
+            });
+        let rest = group()
             .child(row(
-                false,
+                true,
                 t(cx, "settings-language"),
                 t(cx, "settings-language-about"),
                 lang_bar.into_any_element(),
@@ -384,7 +496,22 @@ impl Render for SettingsView {
                 t(cx, "settings-updates"),
                 updates_about,
                 updates_control,
-            ))
+            ));
+        v_flex()
+            .gap_5()
+            .child(themes)
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t(cx, "settings-ron")),
+                    )
+                    .child(ron),
+            )
+            .child(rest)
     }
 }
 
@@ -405,7 +532,7 @@ impl Render for TaskSettings {
                 .rounded_lg()
                 .border_1()
                 .border_color(border)
-                .bg(card)
+                .bg(crate::glass::reading(card, cx))
                 .overflow_hidden()
         };
         {

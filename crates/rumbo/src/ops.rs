@@ -238,7 +238,7 @@ pub fn show_error(window: &mut Window, title: String, error: &Error, cx: &mut Ap
     let raw = cx.new(|_| RawText::new(raw_text, problem == Problem::Unknown));
     let ok = t(cx, "ok");
     let files_label = t(cx, "files-affected");
-    window.open_alert_dialog(cx, move |alert, _, cx| {
+    crate::glass::open_alert(window, cx, move |alert, _, cx| {
         let theme = cx.theme();
         let (muted_fg, fg) = (theme.muted_foreground, theme.foreground);
         alert
@@ -291,7 +291,7 @@ pub fn confirm(
 ) {
     let on_ok = Rc::new(on_ok);
     let cancel = t(cx, "cancel");
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    crate::glass::open_alert(window, cx, move |alert, _, _| {
         let on_ok = on_ok.clone();
         alert
             .width(px(460.0))
@@ -342,7 +342,7 @@ pub fn choose(
     use gpui_kit::component::dialog::DialogFooter;
     let cancel = t(cx, "cancel");
     let choices = Rc::new(choices);
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    crate::glass::open_alert(window, cx, move |alert, _, _| {
         let mut footer = DialogFooter::new().child(
             Button::new("dialog-cancel")
                 .outline()
@@ -497,7 +497,7 @@ impl NameForm {
         });
         let cancel = t(cx, "cancel");
         let first = Cell::new(true);
-        window.open_alert_dialog(cx, move |alert, window, cx| {
+        crate::glass::open_alert(window, cx, move |alert, window, cx| {
             if first.replace(false) {
                 let input = form.read(cx).name.clone();
                 input.update(cx, |s, cx| s.focus(window, cx));

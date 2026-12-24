@@ -1,0 +1,25 @@
+{
+  "databaseId": 902,
+  "workflowName": "CI",
+  "displayTitle": "Login form",
+  "headBranch": "feature/login",
+  "headSha": "0000000000000000000000000000000000000386",
+  "event": "push",
+  "status": "completed",
+  "conclusion": "cancelled",
+  "startedAt": "2026-12-20T10:00:00Z",
+  "updatedAt": "2026-12-20T10:02:00Z",
+  "url": "https://github.com/example/demo/actions/runs/902",
+  "jobs": [
+    {
+      "databaseId": 9021,
+      "name": "test",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "startedAt": "2026-12-20T10:00:05Z",
+      "completedAt": "2026-12-20T10:02:00Z",
+      "url": "https://github.com/example/demo/actions/runs/902/job/9021",
+      "steps": []
+    }
+  ]
+}

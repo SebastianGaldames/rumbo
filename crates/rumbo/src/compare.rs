@@ -471,7 +471,7 @@ impl Render for ComparePanel {
         };
         v_flex()
             .size_full()
-            .bg(bg)
+            .bg(crate::glass::surface(bg, cx))
             .track_focus(&self.focus)
             .child(header)
             .child(pickers)

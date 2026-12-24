@@ -140,10 +140,13 @@ impl RepoView {
             .gap_2()
             .text_xs()
             .text_color(muted_fg)
-            .children(
-                self.home
-                    .as_ref()
-                    .map(|home| open_in::home("repo-home", home, self.owner_picture.clone(), cx)),
+            .child(
+                h_flex()
+                    .flex_none()
+                    .children(self.home.as_ref().map(|home| {
+                        open_in::home("repo-home", home, self.owner_picture.clone(), cx)
+                    }))
+                    .children(self.render_account_menu(is_busy, cx)),
             )
             .child(
                 h_flex()
@@ -193,7 +196,7 @@ impl RepoView {
             .h(px(42.0))
             .px_3()
             .gap_3()
-            .bg(bar)
+            .bg(crate::glass::surface(bar, cx))
             .border_b_1()
             .border_color(border)
             .child(left)

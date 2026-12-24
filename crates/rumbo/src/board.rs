@@ -593,7 +593,7 @@ impl BoardView {
             .rounded_md()
             .border_1()
             .border_color(border)
-            .bg(bg)
+            .bg(crate::glass::reading(bg, cx))
             .child(div().text_sm().child(card.title.clone()))
             .child(
                 h_flex()
@@ -673,7 +673,7 @@ impl BoardView {
                     .rounded_lg()
                     .border_1()
                     .border_color(border)
-                    .bg(bg)
+                    .bg(crate::glass::reading(bg, cx))
                     .overflow_hidden()
                     .child(header)
                     .child(
@@ -914,7 +914,7 @@ impl BoardView {
                     .rounded_lg()
                     .border_1()
                     .border_color(border)
-                    .bg(card_bg)
+                    .bg(crate::glass::reading(card_bg, cx))
                     .can_drop(move |any, _, _| {
                         takes
                             && any
@@ -1055,7 +1055,7 @@ impl Render for BoardView {
                 }
             }))
             .size_full()
-            .bg(bg)
+            .bg(crate::glass::surface(bg, cx))
             .child(self.render_header(cx))
             .child(div().flex_1().min_h_0().child(body))
             .when(more, |d| {

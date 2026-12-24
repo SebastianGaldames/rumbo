@@ -1,32 +1,88 @@
+<div align="center">
+
+<img src="assets/icon/rumbo.svg" width="96" alt="">
+
 # Rumbo
 
-Un cliente de escritorio para Git™, liviano y de código abierto, que hace fácil ver las ramas y los cambios. Sin IA, sin cuentas y sin telemetría: abres un repositorio y trabajas.
+**Ve tus ramas y tus cambios con claridad.**<br>
+Un cliente de escritorio para Git™, liviano y de código abierto, para Windows, macOS y Linux.
+
+<a href="https://github.com/SebastianGaldames/rumbo/releases/latest"><img alt="Última versión" src="https://img.shields.io/github/v/release/SebastianGaldames/rumbo?style=flat-square&color=2563eb&label=versi%C3%B3n"></a> <a href="https://github.com/SebastianGaldames/rumbo/actions/workflows/ci.yml"><img alt="Pruebas" src="https://img.shields.io/github/actions/workflow/status/SebastianGaldames/rumbo/ci.yml?branch=main&style=flat-square&label=pruebas"></a> <a href="LICENSE"><img alt="Licencia MIT" src="https://img.shields.io/badge/licencia-MIT-16a34a?style=flat-square"></a> <a href="https://www.rust-lang.org"><img alt="Hecho con Rust" src="https://img.shields.io/badge/hecho%20con-Rust-c2410c?style=flat-square&logo=rust&logoColor=white"></a>
+
+<a href="https://github.com/SebastianGaldames/rumbo/releases/latest"><img alt="Descargar para Windows" src="https://img.shields.io/badge/Windows-2563eb?style=for-the-badge"></a> <a href="https://github.com/SebastianGaldames/rumbo/releases/latest"><img alt="Descargar para Mac" src="https://img.shields.io/badge/macOS-7c3aed?style=for-the-badge&logo=apple&logoColor=white"></a> <a href="https://github.com/SebastianGaldames/rumbo/releases/latest"><img alt="Descargar para Linux" src="https://img.shields.io/badge/Linux-ea580c?style=for-the-badge&logo=linux&logoColor=white"></a>
 
 [Read in English](README.en.md)
 
-> Estado: primera versión (0.1). Abre repositorios y carpetas de repositorios (proyectos), dibuja el gráfico de ramas y muestra los commits con las diferencias palabra por palabra. Prepara archivos o bloques sueltos, hace commit y amend, y crea, cambia, renombra y borra ramas y etiquetas, con una paleta de comandos (Ctrl/Cmd+K). Trae, baja y sube cambios con tu propia configuración de git (en un proyecto, trae todos los repositorios a la vez). Además mezcla y hace rebase, resuelve conflictos bloque por bloque (lo mío, lo de ellos o ambos), guarda stashes, compara dos ramas y muestra el historial de un archivo. Lista, muestra, descarga y crea pull requests de GitHub y merge requests de GitLab, y también los comenta, aprueba, mezcla y cierra, con tu `gh` o `glab` instalado (Rumbo nunca ve tus tokens). Los nombres de las ramas van en su propia columna junto al gráfico, marcados como "en este computador", "en el remoto" o ambos. Puedes arrastrar una rama sobre otra para mezclar, hacer rebase o comparar (siempre te pregunta antes), o sobre la sección de pull requests para abrir uno. Las diferencias se pueden agrandar y mostrar el archivo completo, y los archivos con cambios sin commit se pueden editar y guardar ahí mismo (respeta los finales de línea).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-es-dark.png" />
+  <img src="docs/screenshot-es.png" alt="Rumbo mostrando el gráfico de ramas de un repositorio pequeño y sus cambios sin guardar" />
+</picture>
 
-![Rumbo mostrando el gráfico de ramas de un repositorio pequeño](docs/screenshot.png)
+</div>
 
-## Objetivos
-- Ver las ramas de forma simple: carriles rectos, colores fijos, solo las ramas que te importan y el estado en palabras claras ("3 commits por delante de main").
-- Cambios claros: diferencias por palabra, preparar por archivo o por bloque, comparar dos ramas.
-- Liviano: instalador pequeño y poco uso de memoria.
-- Windows, macOS y Linux.
+Rumbo no tiene cuentas propias ni telemetría. Escribe con el Git que ya tienes, así que tu configuración, tus credenciales, tus hooks y tus llaves SSH siguen funcionando.
 
-## Instalar
+## 📥 Descargar
 
-Los instaladores de cada versión están en la página de [Releases](https://github.com/SebastianGaldames/rumbo/releases):
+Abre la [última versión](https://github.com/SebastianGaldames/rumbo/releases/latest) y descarga **un solo archivo**, el de tu computador:
 
-| Sistema | Archivo |
+| Tu computador | Archivo |
 | --- | --- |
-| Windows | `rumbo_<versión>_x64-setup.exe` (no pide permisos de administrador) o `.msi` |
-| macOS | `Rumbo_<versión>_macos_arm64.dmg` (Apple silicon) o `_x64.dmg` (Intel) |
-| Linux | `.deb` (Debian, Ubuntu), `.rpm` (Fedora, openSUSE) o `.AppImage` (cualquiera) |
+| 🟦 **Windows** | `rumbo_<versión>_x64-setup.exe` |
+| 🟪 **Mac** con chip Apple (M1 o más nuevo) | `Rumbo_<versión>_macos_arm64.dmg` |
+| 🟪 **Mac** con chip Intel | `Rumbo_<versión>_macos_x64.dmg` |
+| 🟧 **Linux**: Ubuntu, Debian, Mint | `rumbo_<versión>_amd64.deb` |
+| 🟧 **Linux**: Fedora, openSUSE | `rumbo-<versión>-1.x86_64.rpm` |
+| 🟧 **Linux**: cualquier otro | `rumbo_<versión>_x86_64.AppImage` |
 
-Rumbo necesita tener [Git](https://git-scm.com/downloads) instalado. Los instaladores todavía no están firmados, así que el sistema avisa la primera vez: en Windows elige "Más información" y "Ejecutar de todas formas"; en macOS haz clic derecho sobre Rumbo en Aplicaciones y elige "Abrir".
+El .exe de Windows no pide permisos de administrador; el `.msi` es para empresas que instalan así. Los demás archivos no los necesitas: los usa Rumbo para actualizarse.
 
-## Cuentas de GitHub
+> [!IMPORTANT]
+> Rumbo necesita tener [Git](https://git-scm.com/downloads) instalado.
+
+> [!NOTE]
+> Los instaladores todavía no están firmados, así que el sistema avisa la primera vez. En Windows elige "Más información" y "Ejecutar de todas formas"; en macOS haz clic derecho sobre Rumbo en Aplicaciones y elige "Abrir".
+
+## ✨ Qué hace
+
+| | Con Rumbo |
+| --- | --- |
+| 🌿 **Ramas** | Un gráfico con carriles rectos y colores fijos, y los nombres en su propia columna. Arrastra una rama sobre otra para mezclar, hacer rebase o comparar: siempre pregunta antes. |
+| 📝 **Cambios** | Diferencias por palabra. Prepara archivos o bloques sueltos, haz commit, corrige el último y edita un archivo ahí mismo. |
+| 🔀 **Conflictos** | Se resuelven bloque por bloque: lo mío, lo de ellos, ambos o a mano. |
+| 🗂️ **Proyectos** | Abre una carpeta con varios repositorios, mira cómo está cada uno y tráelos todos a la vez. |
+| 🔃 **Pull requests** | Crea, revisa, comenta y mezcla los de GitHub (`gh`) y GitLab (`glab`). |
+| ⚙️ **GitHub Actions** | Mira las ejecuciones, sus trabajos y el final del registro de lo que falló, y vuelve a correrlas. |
+| 📋 **Jira** | Tablero, tarjetas y ramas creadas desde una tarjeta, para cada carpeta. |
+| 👥 **Varias cuentas** | Una personal y una del trabajo a la vez, y eliges con cuál se hace commit en cada repositorio. |
+| 🤖 **Tu propia IA, si quieres** | Claude Code, GitHub Copilot o Codex pueden sugerir un mensaje u organizar tus cambios en ramas y commits. |
+| 🎨 **A tu gusto** | Temas claro, oscuro y dos de cristal, en español e inglés. |
+
+También tiene stashes, etiquetas, historial de un archivo, unir commits y reset, y siempre dice lo que va a pasar.
+
+### ⌨️ Atajos útiles
+
+| Teclas | Acción |
+| --- | --- |
+| <kbd>Ctrl</kbd> <kbd>K</kbd> | Paleta de comandos |
+| <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd> | Clonar un repositorio |
+| <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>N</kbd> | Crear un repositorio |
+| <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>M</kbd> | Agrandar las diferencias |
+| <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>J</kbd> | Tablero de Jira |
+
+En macOS, <kbd>⌘</kbd> en vez de <kbd>Ctrl</kbd>.
+
+## 🤖 Tu IA
+
+Rumbo no tiene IA propia ni te pide claves. Si ya usas una, hay dos formas, ambas en **Rumbo > Tu IA**:
+
+- **Desde Rumbo:** dos botones junto al resumen del commit sugieren el mensaje o proponen ramas y commits. Usan Claude Code, GitHub Copilot CLI o Codex con tu sesión.
+- **Desde tu IA:** por MCP, puede pedirle a Rumbo que haga commit y push, cree tarjetas y trabaje con pull requests.
+
+> [!TIP]
+> Tú decides. No se envía nada hasta que aprietas un botón y aceptas, los archivos que parecen tener claves nunca se envían, y tú apruebas lo que se va a hacer, salvo que actives el modo automático.
+
+## 👥 Cuentas de GitHub
 
 "Clonar" puede listar tus repositorios de GitHub y los de tus organizaciones. Conecta una o más cuentas (una personal y una del trabajo, por ejemplo) y cambia entre ellas en la lista:
 
@@ -35,13 +91,15 @@ Rumbo necesita tener [Git](https://git-scm.com/downloads) instalado. Los instala
 
 Los pull requests usan la cuenta activa de `gh`. Cuando un repositorio es de otra de tus cuentas de `gh`, Rumbo ofrece cambiar `gh` a esa (después de preguntar, porque eso cambia `gh` en todas partes).
 
-Traer, bajar, subir y clonar pasan por tu propio git. En un repositorio de github.com por HTTPS, Rumbo hace que git inicie sesión con la cuenta conectada que corresponde, así que puedes trabajar en repositorios de distintas cuentas sin cambiarte: la cuenta con el nombre del dueño del repositorio o, si no, la primera que según GitHub puede escribir en él. Su token va solo a esa ejecución de git (nunca a tu configuración de git, a tu almacén de credenciales ni a la línea de comandos). Si ninguna cuenta conectada sirve, o GitHub la rechaza, git usa tus propias credenciales como siempre. Las direcciones SSH, y las HTTPS con un usuario escrito (`https://yo@github.com/...`), quedan a tu propia configuración.
+Traer, bajar, subir y clonar pasan por tu propio git. En un repositorio de github.com por HTTPS, Rumbo hace que git inicie sesión con la cuenta conectada que corresponde, así que puedes trabajar en repositorios de distintas cuentas sin cambiarte: la que elegiste para ese repositorio; si no, la que se llama como su dueño o la primera que según GitHub puede escribir en él. Su token va solo a esa ejecución de git (nunca a tu configuración de git, a tu almacén de credenciales ni a la línea de comandos). Si ninguna cuenta conectada sirve, o GitHub la rechaza, git usa tus propias credenciales como siempre. Las direcciones SSH, y las HTTPS con un usuario escrito (`https://yo@github.com/...`), quedan a tu propia configuración.
 
-## Actualizaciones
+Cuando dos o más de tus cuentas pueden subir a un repositorio, una flecha junto a la foto de su dueño te deja elegir con cuál se hace commit y push ahí. La elección queda en la configuración de Git de ese repositorio, y "Como en tu Git" la deshace.
+
+## 🔄 Actualizaciones
 
 La primera vez que abres Rumbo instalado con el .exe de Windows, la app de macOS o el AppImage, te pregunta si quieres que se actualice solo. Si dices que sí, al abrirse revisa en GitHub si hay una versión nueva, la descarga en segundo plano (solo si viene firmada con la clave del proyecto) y la instala al cerrar, o al momento con "Reiniciar y actualizar". Se puede cambiar en Configuración. Las copias instaladas con el .msi, el .deb o el .rpm, y las compiladas desde el código, no se actualizan solas.
 
-## Ejecutar desde el código
+## 🛠️ Ejecutar desde el código
 
 Necesitas [Rust](https://rustup.rs) (la última versión estable) y Git. En Linux, también las bibliotecas que aparecen en [el flujo de CI](.github/workflows/ci.yml).
 
@@ -83,7 +141,8 @@ El código es un workspace de Cargo:
 | `rumbo-i18n` | Textos de la interfaz en inglés y español ([Fluent](https://projectfluent.org)). |
 | `rumbo-config` | Ajustes, proyectos y colores de ramas, guardados como TOML en la carpeta de configuración del sistema. |
 
-## Licencia
+## 📄 Licencia
+
 MIT. Ver [LICENSE](LICENSE).
 
 Git y el logo de Git son marcas registradas de Software Freedom Conservancy. Rumbo es un proyecto independiente y no está afiliado ni respaldado por el proyecto Git ni por Software Freedom Conservancy.

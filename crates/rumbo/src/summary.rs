@@ -509,7 +509,7 @@ impl Render for SummaryView {
         v_flex()
             .id("summary")
             .size_full()
-            .bg(bg)
+            .bg(crate::glass::surface(bg, cx))
             .text_color(fg)
             .child(
                 h_flex()

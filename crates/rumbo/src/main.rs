@@ -6,6 +6,7 @@ mod ai_page;
 mod app_page;
 mod board;
 mod branch_prefix;
+mod card_key;
 mod changes;
 mod compare;
 mod conflicts;
@@ -15,6 +16,7 @@ mod diff_view;
 mod editors;
 mod file_history;
 mod github_picker;
+mod glass;
 mod graph_paint;
 mod icons;
 mod jira_account;
@@ -22,19 +24,23 @@ mod jira_link;
 mod mcp;
 mod open_in;
 mod ops;
+mod organize;
 mod palette;
 mod pr_form;
 mod pr_panel;
 mod pr_text;
 mod repo_new;
 mod repo_view;
+mod run_panel;
 mod settings_view;
 mod shortcuts;
 mod skeletons;
 mod smooth;
 mod splash;
+mod split_panel;
 mod start;
 mod state;
+mod suggest;
 mod summary;
 mod task_delete;
 mod task_form;
@@ -51,7 +57,7 @@ use std::time::Instant;
 
 use gpui_kit::*;
 
-use rumbo_config::{Settings, ThemeChoice};
+use rumbo_config::{RonTheme, Settings, ThemeChoice};
 use rumbo_i18n::{I18n, Lang};
 
 use crate::state::{Prefs, STARTED, Strings};
@@ -98,19 +104,34 @@ fn main() {
             }
 
             let settings = Settings::load();
-            // RUMBO_LANG=en|es and RUMBO_THEME=light|dark override the saved
-            // choice for this run only.
+            // RUMBO_LANG=en|es and RUMBO_THEME=light|dark|glass|dark-glass
+            // override the saved choice for this run only.
             let lang = std::env::var("RUMBO_LANG")
                 .ok()
                 .as_deref()
                 .or(settings.language.as_deref())
                 .and_then(Lang::from_code)
                 .unwrap_or_else(Lang::from_system);
-            let theme = match std::env::var("RUMBO_THEME").as_deref() {
-                Ok("light") => ThemeChoice::Light,
-                Ok("dark") => ThemeChoice::Dark,
-                _ => settings.theme,
-            };
+            let mut glass = glass::Glass::of(&settings);
+            let mut theme = settings.theme;
+            match std::env::var("RUMBO_THEME").as_deref() {
+                Ok("light") => (theme, glass.theme) = (ThemeChoice::Light, None),
+                Ok("dark") => (theme, glass.theme) = (ThemeChoice::Dark, None),
+                Ok("glass") => glass.theme = Some(RonTheme::Glass),
+                Ok("dark-glass") => glass.theme = Some(RonTheme::DarkGlass),
+                _ => {}
+            }
+            // The small windows for the AI are always solid: light or dark
+            // like the glass.
+            if approve || notice {
+                theme = match glass.theme {
+                    Some(RonTheme::Glass) => ThemeChoice::Light,
+                    Some(RonTheme::DarkGlass) => ThemeChoice::Dark,
+                    None => theme,
+                };
+            } else {
+                cx.set_global(glass);
+            }
             cx.set_global(Strings(Rc::new(I18n::new(lang))));
             cx.set_global(Prefs(settings));
             if let Some(plan) = plan {

@@ -12,7 +12,7 @@
 pub mod approve;
 pub mod notice;
 mod pulls;
-mod work;
+pub mod work;
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::PathBuf;
@@ -160,7 +160,7 @@ pub fn serve() {
         let params = &msg["params"];
         let result = match msg["method"].as_str().unwrap_or_default() {
             "initialize" => Ok(hello(params)),
-            "tools/list" => Ok(json!({ "tools": tools() })),
+            "tools/list" => Ok(json!({ "tools": tools(&Settings::load()) })),
             "tools/call" => call(params, &session),
             _ => Err((-32601, "method not found".to_string())),
         };
@@ -199,7 +199,14 @@ fn hello(params: &Value) -> Value {
 
 /// The tools. Every word here is read by the AI in every conversation:
 /// keep it short.
-fn tools() -> Value {
+fn tools(settings: &Settings) -> Value {
+    // The languages the person chose in "Your AI".
+    let told = |d: &str, code: &Option<String>| match crate::suggest::named(code.as_deref()) {
+        Some(l) => format!("{d}. Write in {l}"),
+        None => d.to_string(),
+    };
+    let commits = |d: &str| told(d, &settings.commit_language);
+    let cards = |d: &str| told(d, &settings.card_language);
     let text = |d: &str| json!({ "type": "string", "description": d });
     let list =
         |d: &str| json!({ "type": "array", "items": { "type": "string" }, "description": d });
@@ -207,11 +214,11 @@ fn tools() -> Value {
     let pr_repo = repo.clone();
     let prefix = text("Branch prefix such as fix or feat");
     let card = json!({
-        "title": { "type": "string" },
-        "description": text("Markdown"),
+        "title": text(&cards("Short")),
+        "description": text(&cards("Markdown")),
         "type": text("Default: task"),
         "project": text("Jira project key, only if the folder uses several"),
-        "subtasks": list("Titles"),
+        "subtasks": list(&cards("Titles")),
     });
     let mut new_card = card.clone();
     new_card["repo"] = repo.clone();
@@ -236,12 +243,12 @@ fn tools() -> Value {
                 "card": { "type": "object", "properties": card, "required": ["title"], "description": "New card; its branch is made too" },
                 "prefix": prefix,
                 "branch": text("Name of a new branch, only without card"),
-                "message": text("Commit message: summary, blank line, details"),
+                "message": text(&commits("Commit message: summary, blank line, details")),
                 "files": list("What to commit; default: the staged files, or else every change"),
                 "push": { "type": "boolean", "description": "Default true" },
                 "pr": { "type": "object", "properties": {
-                    "title": { "type": "string" },
-                    "body": text("Markdown"),
+                    "title": text(&commits("Short")),
+                    "body": text(&commits("Markdown")),
                     "base": text("Default: the branch it started from if pushed, or else the main one"),
                     "draft": { "type": "boolean" },
                 }, "required": ["title"] },
@@ -263,7 +270,7 @@ fn tools() -> Value {
         },
         {
             "name": "change_pull_requests",
-            "description": "Does one thing to one or several pull requests, in the order given. Merging a stack: list them from the bottom up in one call; each is pointed to the right base by itself. The person always approves it first.",
+            "description": "Does one thing to one or several pull requests, in the order given. Merging a stack: list them from the bottom up in one call; each is pointed to the right base by itself. The person may be asked to approve it first.",
             "inputSchema": { "type": "object", "properties": {
                 "repo": pr_repo,
                 "numbers": { "type": "array", "items": { "type": "integer" } },
@@ -354,9 +361,15 @@ fn submit(args: &Value, session: &Session) -> Result<String, String> {
     }
 }
 
-/// Always asked: no automatic choice covers what is done to a pull request.
+/// Asked, except what the person set to automatic.
 fn change_prs(args: &Value, session: &Session) -> Result<String, String> {
-    let plan = pulls::plan(&find_repo(args)?, args, &Settings::load())?;
+    let settings = Settings::load();
+    let plan = pulls::plan(&find_repo(args)?, args, &settings)?;
+    if plan.free(&settings) {
+        let result = plan.run(|| session.lock().cancelled);
+        show(notice::message(plan.root(), &result));
+        return result;
+    }
     if !session.ask(&plan.describe())? {
         return Err("The person did not approve it. Nothing was done. Ask what to change.".into());
     }
@@ -400,7 +413,13 @@ mod tests {
 
     #[test]
     fn tools_stay_short() {
-        let tools = tools();
+        let mut chosen = Settings::default();
+        chosen.commit_language = Some("en".into());
+        chosen.card_language = Some("es".into());
+        let told = tools(&chosen)[1]["inputSchema"]["properties"].to_string();
+        assert!(told.contains("details. Write in English"));
+        assert!(told.contains("Markdown. Write in Spanish"));
+        let tools = tools(&Settings::default());
         assert_eq!(tools.as_array().unwrap().len(), 5);
         // About 4 characters a token: they are in every conversation.
         assert!(

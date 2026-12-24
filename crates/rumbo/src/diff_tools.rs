@@ -9,16 +9,20 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{LineDecoration, LineDecorationProvider};
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use rumbo_core::ChangeKind;
 use rumbo_diff::{Kind, RichLine, Row};
 
 use crate::actions::ToggleDiffSize;
 use crate::icons;
-use crate::state::t;
-use crate::theme::diff_bg;
+use crate::state::{t, ta};
+use crate::theme::{change_color, diff_bg};
 
 /// The "changes only / whole file" switch.
 pub fn mode_toggle(
@@ -95,6 +99,50 @@ pub fn panel_tools(
             },
         ))
         .child(expand_button("panel-expand", false, focus.clone(), cx))
+}
+
+/// How many files were edited, added and deleted, each with its mark;
+/// those without any are left out.
+pub fn files_summary(kinds: impl Iterator<Item = ChangeKind>, cx: &App) -> Div {
+    let (mut edited, mut added, mut deleted) = (0, 0, 0);
+    for kind in kinds {
+        match kind {
+            ChangeKind::Added => added += 1,
+            ChangeKind::Deleted => deleted += 1,
+            _ => edited += 1,
+        }
+    }
+    let dark = cx.theme().is_dark();
+    let part = |id: &'static str, n: usize, icon: Icon, kind: ChangeKind| {
+        let tip = ta(cx, id, [("count", n.into())]);
+        (n > 0).then(|| {
+            h_flex()
+                .id(id)
+                .gap_1()
+                .text_color(change_color(kind, dark))
+                .child(icon.xsmall())
+                .child(n.to_string())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        })
+    };
+    let edit = Icon::new(icons::EDIT);
+    h_flex()
+        .gap_3()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .children(part("files-edited", edited, edit, ChangeKind::Modified))
+        .children(part(
+            "files-added",
+            added,
+            Icon::new(IconName::Plus),
+            ChangeKind::Added,
+        ))
+        .children(part(
+            "files-deleted",
+            deleted,
+            Icon::new(IconName::Minus),
+            ChangeKind::Deleted,
+        ))
 }
 
 /// The pencil of a file's row: opens that file large.

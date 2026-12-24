@@ -1,9 +1,7 @@
 //! Pull request problems in plain words.
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -116,7 +114,7 @@ pub fn show_forge_error(window: &mut Window, title: String, e: &ForgeError, cx: 
         )
     });
     let ok = t(cx, "ok");
-    window.open_alert_dialog(cx, move |alert, _, cx| {
+    crate::glass::open_alert(window, cx, move |alert, _, cx| {
         let command = command.clone().map(|c| command_box(c, cx));
         alert
             .width(px(520.0))

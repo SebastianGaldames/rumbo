@@ -47,7 +47,7 @@ fn login_of(root: &Path, settings: &Settings) -> Option<Login> {
 
 /// What the person lets their AI do in this folder without asking: nothing
 /// where Rumbo never was.
-fn automatic<'a>(root: &Path, settings: &'a Settings) -> &'a [AiStep] {
+pub(super) fn automatic<'a>(root: &Path, settings: &'a Settings) -> &'a [AiStep] {
     let known = find_known(root, settings);
     let (place, _) = jira_link::place_in(settings, known.as_deref().unwrap_or(root));
     if known.is_none() && place == root {
@@ -56,7 +56,7 @@ fn automatic<'a>(root: &Path, settings: &'a Settings) -> &'a [AiStep] {
     settings.ai_steps(&place)
 }
 
-pub(super) fn short(e: impl std::fmt::Display) -> String {
+pub fn short(e: impl std::fmt::Display) -> String {
     let text = e.to_string();
     match text.char_indices().nth(MAX_ERROR) {
         Some((i, _)) => format!("{}…", &text[..i]),
@@ -76,7 +76,7 @@ fn letter(kind: ChangeKind) -> &'static str {
 }
 
 /// The card a branch is for, of the folder's projects.
-fn card_of(branch: &str, login: &Login) -> Option<String> {
+pub fn card_of(branch: &str, login: &Login) -> Option<String> {
     tasks::find_key(branch, &login.projects)
         .filter(|k| k.rsplit_once('-').is_some_and(|(p, _)| login.covers(p)))
 }
@@ -91,21 +91,33 @@ fn main_branch(root: &Path, remote: &str) -> Option<String> {
     })
 }
 
+/// The branch what is written to it is always asked for.
+pub fn is_main(root: &Path, name: &str) -> bool {
+    let remotes = write::run(root, &["remote"]).unwrap_or_default();
+    matches!(name, "" | "main" | "master" | "trunk")
+        || remotes
+            .lines()
+            .any(|r| main_branch(root, r).as_deref() == Some(name))
+}
+
 /// Characters of changes a status shows at most, shared among the files.
-const MAX_DIFF: usize = 12_000;
+pub const MAX_DIFF: usize = 12_000;
 /// Characters of a changed line worth reading.
 const MAX_LINE: usize = 140;
 
 /// The changed lines of each file, cut short: enough to say what changed in
 /// a commit or a card, for a fraction of a full diff.
-fn digest(root: &Path, files: &[FileChange]) -> String {
+///
+/// `staged`: as they are staged, not as they are on disk. `max`: its
+/// characters, more or less.
+pub fn digest(root: &Path, files: &[FileChange], staged: bool, max: usize) -> String {
     let clip = |line: &str| -> String { line.chars().take(MAX_LINE).collect() };
     let texts: Vec<(&FileChange, Vec<String>)> = files
         .iter()
         .take(MAX_FILES)
         .filter(|f| f.kind != ChangeKind::Deleted && !looks_secret(&f.path))
         .map(|f| {
-            let lines = if f.kind == ChangeKind::Untracked {
+            let lines = if f.kind == ChangeKind::Untracked && !staged {
                 let text = std::fs::read_to_string(root.join(&f.path)).unwrap_or_default();
                 text.lines().map(|l| clip(&format!("+{l}"))).collect()
             } else {
@@ -114,7 +126,8 @@ fn digest(root: &Path, files: &[FileChange]) -> String {
                     "--no-color",
                     "--no-ext-diff",
                     "-U0",
-                    "HEAD",
+                    // Works before the first commit too.
+                    if staged { "--cached" } else { "HEAD" },
                     "--",
                     &f.path,
                 ];
@@ -138,7 +151,7 @@ fn digest(root: &Path, files: &[FileChange]) -> String {
     let size = |lines: &[String]| lines.iter().map(|l| l.len() + 1).sum::<usize>();
     let mut order: Vec<usize> = (0..texts.len()).collect();
     order.sort_by_key(|&i| size(&texts[i].1));
-    let mut left = MAX_DIFF;
+    let mut left = max;
     let mut out = String::new();
     for (n, &i) in order.iter().enumerate() {
         let (file, lines) = &texts[i];
@@ -220,13 +233,13 @@ pub fn status(root: &Path, settings: &Settings, diff: bool) -> Result<String, St
         let _ = writeln!(out, "and {} more", files.len() - MAX_FILES);
     }
     if diff {
-        out.push_str(&digest(root, &files));
+        out.push_str(&digest(root, &files, false, MAX_DIFF));
     }
     Ok(out.trim_end().to_string())
 }
 
 /// Names that usually hold passwords or keys: never committed unless named.
-fn looks_secret(path: &str) -> bool {
+pub fn looks_secret(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     let example = ["example", "sample", "template"]
         .iter()
@@ -571,6 +584,8 @@ impl Plan {
             AiStep::Commit => self.commit.is_some(),
             AiStep::Push => self.push.is_some(),
             AiStep::Pr => self.pr.is_some(),
+            // Not part of sending work: `pulls` does the others.
+            _ => false,
         };
         AiStep::ALL.into_iter().filter(has).collect()
     }
@@ -605,17 +620,11 @@ impl Plan {
             Some(BranchPlan::Named(name)) => name.clone(),
             None => self.from.clone().unwrap_or_default(),
         };
-        let is_main = |name: &str| {
-            let main = |remote: &str| main_branch(&self.root, remote);
-            let remotes = write::run(&self.root, &["remote"]).unwrap_or_default();
-            matches!(name, "" | "main" | "master" | "trunk")
-                || remotes.lines().any(|r| main(r).as_deref() == Some(name))
-        };
         // A branch may follow one with another name.
         let target = sync::upstream(&self.root)
             .filter(|_| self.branch.is_none())
             .and_then(|u| Some(u.name.split_once('/')?.1.to_string()));
-        is_main(&on) || target.is_some_and(|t| is_main(&t))
+        is_main(&self.root, &on) || target.is_some_and(|t| is_main(&self.root, &t))
     }
 
     /// The new branch's name for a card's key.
@@ -825,6 +834,8 @@ impl Plan {
                     Err(e) => return Err(format!("pull request: {}", short(e))),
                 }
             }
+            // Never in `asked`.
+            _ => {}
         }
         Ok(())
     }

@@ -3,7 +3,8 @@
 //!
 //! With several accounts connected (see [`crate::account`]), fetch, pull,
 //! push and clone use the right one for each repository without the person
-//! switching anything: the account named like the repository's owner, else
+//! switching anything: the one they chose for that repository (see
+//! [`crate::identity`]), else the account named like its owner, else
 //! the first one GitHub says can write to it (or read it, to bring changes).
 //! Its token goes to that one `git` run through a credential helper that
 //! reads it from the environment, with the person's own helpers set aside
@@ -113,9 +114,15 @@ fn choose(repo: &str, accounts: &[Account], can: &dyn Fn(&Account) -> bool) -> O
     accounts.iter().find(|a| can(a)).cloned()
 }
 
+fn as_chosen<'a>(connection: &'a Connection, login: Option<&str>) -> Option<&'a Account> {
+    let login = login?;
+    let mut accounts = connection.accounts.iter();
+    accounts.find(|a| a.login.eq_ignore_ascii_case(login))
+}
+
 /// Whether `account` may push to (`write`) or read `owner/name`; `None`
 /// when GitHub could not be reached.
-fn allowed(account: &Account, repo: &str, write: bool) -> Option<bool> {
+pub(crate) fn allowed(account: &Account, repo: &str, write: bool) -> Option<bool> {
     let v = match account::api_object(account, &format!("repos/{repo}")) {
         Ok(v) => v,
         Err(AccountError::Network(_)) => return None,
@@ -165,10 +172,23 @@ fn connection(logins: &[String]) -> Connection {
 /// The account and token for a `git` run against `url`. `logins` are the
 /// tokens' logins kept in the settings; `write` is for a push.
 pub fn for_url(url: &str, logins: &[String], write: bool) -> Option<GitAuth> {
+    for_url_as(url, logins, write, None)
+}
+
+/// [`for_url`], with the login the person chose for the repository. One
+/// that is not connected any more does not count.
+fn for_url_as(url: &str, logins: &[String], write: bool, chosen: Option<&str>) -> Option<GitAuth> {
     let repo = github_https_repo(url)?;
     let connection = connection(logins);
     if connection.accounts.is_empty() {
         return None;
+    }
+    if let Some(account) = as_chosen(&connection, chosen) {
+        let token = account::token_of(account).ok()?;
+        return Some(GitAuth {
+            login: account.login.clone(),
+            token,
+        });
     }
     let key = (repo.to_lowercase(), write);
     let known = CACHE
@@ -226,7 +246,8 @@ pub fn for_repo(
             .unwrap_or_else(|| "origin".into()),
     };
     let url = crate::write::run(repo, &["remote", "get-url", &remote]).ok()?;
-    for_url(url.trim(), logins, write)
+    let chosen = crate::identity::chosen_login(repo);
+    for_url_as(url.trim(), logins, write, chosen.as_deref())
 }
 
 /// Forgets the choice for `url` after git refused its token, so the next
@@ -285,6 +306,18 @@ mod tests {
         let chosen = choose("acme/api", &accounts, &|a| a.login == "me");
         assert_eq!(chosen.unwrap().login, "me");
         assert!(choose("acme/api", &accounts, &|_| false).is_none());
+    }
+
+    #[test]
+    fn the_one_chosen_for_the_repository_wins_while_connected() {
+        let connection = Connection {
+            gh_installed: true,
+            accounts: vec![acct("me"), acct("friend")],
+        };
+        let login = |c| as_chosen(&connection, c).map(|a| a.login.as_str());
+        assert_eq!(login(Some("Friend")), Some("friend"));
+        assert_eq!(login(Some("gone")), None);
+        assert_eq!(login(None), None);
     }
 
     #[test]

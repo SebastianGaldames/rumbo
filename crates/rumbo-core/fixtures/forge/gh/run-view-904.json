@@ -1,0 +1,25 @@
+{
+  "databaseId": 904,
+  "workflowName": "CI",
+  "displayTitle": "Dark mode for the graph",
+  "headBranch": "feature/dark-mode",
+  "headSha": "0000000000000000000000000000000000000388",
+  "event": "pull_request",
+  "status": "queued",
+  "conclusion": "",
+  "startedAt": "2026-12-20T11:58:00Z",
+  "updatedAt": "2026-12-20T11:58:00Z",
+  "url": "https://github.com/example/demo/actions/runs/904",
+  "jobs": [
+    {
+      "databaseId": 9041,
+      "name": "test",
+      "status": "queued",
+      "conclusion": "",
+      "startedAt": "2026-12-20T11:58:00Z",
+      "completedAt": "0001-01-01T00:00:00Z",
+      "url": "https://github.com/example/demo/actions/runs/904/job/9041",
+      "steps": []
+    }
+  ]
+}

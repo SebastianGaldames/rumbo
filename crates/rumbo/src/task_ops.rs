@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -25,6 +25,9 @@ use crate::state::{settings, t, ta};
 use crate::task_delete::{self, Done};
 use crate::task_form::{TaskForm, TaskSpec, title_from_branch};
 
+/// How many the left column shows until asked for all.
+const FIRST: usize = 5;
+
 #[derive(Default)]
 enum Status {
     /// Not asked yet: the section was never opened.
@@ -41,6 +44,8 @@ pub struct Tasks {
     status: Status,
     /// Whose cards these are: another account reads them again.
     login: Option<Login>,
+    /// The section lists them all, not only the first.
+    all: bool,
     generation: u64,
 }
 
@@ -520,11 +525,31 @@ impl RepoView {
             Status::Ready(cards) => {
                 let cards = cards.clone();
                 let site = self.jira(cx).map(|j| j.site);
-                cards
+                let all = self.tasks.all;
+                let mut out: Vec<AnyElement> = cards
                     .iter()
+                    .take(if all { cards.len() } else { FIRST })
                     .enumerate()
                     .map(|(i, c)| self.task_row(i, c, site.as_deref().unwrap_or_default(), cx))
-                    .collect()
+                    .collect();
+                if cards.len() > FIRST {
+                    let label = if all {
+                        t(cx, "branches-show-fewer")
+                    } else {
+                        ta(
+                            cx,
+                            "table-see-more",
+                            [("count", (cards.len() - FIRST).into())],
+                        )
+                    };
+                    let more = self.more_row(Section::Tasks, label, cx);
+                    let toggle = cx.listener(|this, _, _, cx| {
+                        this.tasks.all = !this.tasks.all;
+                        cx.notify();
+                    });
+                    out.push(more.on_click(toggle).into_any_element());
+                }
+                out
             }
         }
     }
@@ -600,32 +625,42 @@ impl RepoView {
                     ),
             )
             .context_menu(move |menu, _, cx| {
-                let (weak, card, url) = (weak.clone(), menu_card.clone(), menu_url.clone());
-                let (delete_weak, delete_card) = (weak.clone(), card.clone());
-                menu.item(
-                    PopupMenuItem::new(t(cx, "task-branch"))
-                        .icon(Icon::new(crate::icons::NEW_BRANCH))
-                        .on_click(move |_, window, cx| {
-                            let card = card.clone();
-                            weak.update(cx, |this, cx| this.branch_from_card(card, window, cx))
-                                .ok();
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(t(cx, "task-open"))
-                        .icon(Icon::new(crate::icons::BROWSER))
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(t(cx, "task-delete")).on_click(move |_, window, cx| {
-                        let card = delete_card.clone();
-                        delete_weak
-                            .update(cx, |this, cx| this.delete_task(card, None, window, cx))
-                            .ok();
-                    }),
-                )
+                Self::task_menu(weak.clone(), menu_card.clone(), menu_url.clone(), menu, cx)
             })
             .into_any_element()
+    }
+
+    /// What can be done with a card.
+    fn task_menu(
+        weak: WeakEntity<Self>,
+        card: Card,
+        url: String,
+        menu: PopupMenu,
+        cx: &App,
+    ) -> PopupMenu {
+        let (delete_weak, delete_card) = (weak.clone(), card.clone());
+        menu.item(
+            PopupMenuItem::new(t(cx, "task-branch"))
+                .icon(Icon::new(crate::icons::NEW_BRANCH))
+                .on_click(move |_, window, cx| {
+                    let card = card.clone();
+                    weak.update(cx, |this, cx| this.branch_from_card(card, window, cx))
+                        .ok();
+                }),
+        )
+        .item(
+            PopupMenuItem::new(t(cx, "task-open"))
+                .icon(Icon::new(crate::icons::BROWSER))
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new(t(cx, "task-delete")).on_click(move |_, window, cx| {
+                let card = delete_card.clone();
+                delete_weak
+                    .update(cx, |this, cx| this.delete_task(card, None, window, cx))
+                    .ok();
+            }),
+        )
     }
 }

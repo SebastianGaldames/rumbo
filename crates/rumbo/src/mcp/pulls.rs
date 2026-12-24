@@ -1,13 +1,13 @@
 //! The pull request tools: a short list or one in full, and changing them
 //! (merge several in order, close, comment, approve, edit, run the checks
-//! again). Everything that changes one is asked first: no automatic choice
-//! covers it.
+//! again). Everything that changes one is asked first, except what the person
+//! set to automatic (see [`Plan::free`]).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rumbo_config::Settings;
+use rumbo_config::{AiStep, Settings};
 use rumbo_core::forge::{
     self, Action, CheckResult, Checks, Filter, Forge, Local, MergeMethod, MergeState, PrDetail,
     PrState, PullRequest, Review, TalkKind,
@@ -15,7 +15,7 @@ use rumbo_core::forge::{
 use rumbo_core::{sync, write};
 use serde_json::{Value, json};
 
-use super::work::short;
+use super::work::{automatic, is_main, short};
 
 /// Characters of a description or a comment worth reading.
 const MAX_TEXT: usize = 1_500;
@@ -317,6 +317,46 @@ impl Plan {
             "repo": name.to_string_lossy(),
             "prs": self.list.iter().map(one).collect::<Vec<_>>(),
         })
+    }
+
+    /// The switch that lets this be done without asking; `None` for what is
+    /// always asked: into the main branch, merging or approving one whose
+    /// checks failed, merging one that someone asked to change, and deleting
+    /// a branch that was not merged.
+    fn step(&self, o: &One) -> Option<AiStep> {
+        let pr = &o.detail.pr;
+        let sound = !matches!(pr.checks, Checks::Failing | Checks::Cancelled);
+        let (step, fine) = match &o.change {
+            Change::Merge(_) => {
+                let wanted = pr.review != Review::ChangesRequested;
+                let fine = sound && wanted && !is_main(&self.root, &o.base);
+                (AiStep::Merge, fine)
+            }
+            Change::DeleteBranch => (AiStep::Delete, pr.state == PrState::Merged),
+            Change::Rerun(_) => (AiStep::Rerun, true),
+            Change::Do(action) => match action {
+                Action::Comment(_) => (AiStep::Comment, true),
+                Action::Approve(_) => (AiStep::Review, sound),
+                Action::RequestChanges(_) => (AiStep::Review, true),
+                Action::Ready | Action::Draft | Action::Edit { .. } => (AiStep::Edit, true),
+                Action::Retarget(base) => (AiStep::Edit, !is_main(&self.root, base)),
+                Action::Close => (AiStep::Close, !self.delete),
+                Action::Reopen => (AiStep::Close, true),
+                Action::Merge { .. } => return None,
+            },
+        };
+        fine.then_some(step)
+    }
+
+    /// Whether the person chose that all of this is done without asking.
+    pub fn free(&self, settings: &Settings) -> bool {
+        let on = automatic(&self.root, settings);
+        let free = |o: &One| self.step(o).is_some_and(|s| on.contains(&s));
+        self.list.iter().all(free)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// Does it, in order; the first that fails stops the rest.

@@ -206,7 +206,7 @@ mod tests {
                 let mut args = FluentArgs::new();
                 for name in [
                     "count", "n", "push", "pull", "ahead", "behind", "size", "removed", "total",
-                    "number", "to",
+                    "number", "to", "branches", "commits",
                 ] {
                     args.set(name, 2);
                 }
@@ -218,7 +218,7 @@ mod tests {
                     "target", "remote", "branch", "a", "b", "move", "pick", "author", "tool",
                     "url", "host", "forge", "command", "version", "login", "via", "message", "key",
                     "year", "month", "day", "title", "repo", "site", "editor", "column", "status",
-                    "list", "head",
+                    "list", "head", "on", "project", "email",
                 ] {
                     args.set(name, "x");
                 }

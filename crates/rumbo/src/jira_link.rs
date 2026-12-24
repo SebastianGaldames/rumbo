@@ -108,7 +108,7 @@ pub fn open(place: PathBuf, name: String, window: &mut Window, cx: &mut App) {
     });
     let title = ta(cx, "jira-link-title", [("name", name.into())]);
     let (ok, cancel) = (t(cx, "jira-link-save"), t(cx, "cancel"));
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    crate::glass::open_alert(window, cx, move |alert, _, _| {
         let form_ok = form.clone();
         alert
             .width(px(480.0))
@@ -349,7 +349,7 @@ pub fn list(cx: &App) -> AnyElement {
                 .rounded_lg()
                 .border_1()
                 .border_color(border)
-                .bg(card)
+                .bg(crate::glass::reading(card, cx))
                 .overflow_hidden()
                 .children(rows),
         )
