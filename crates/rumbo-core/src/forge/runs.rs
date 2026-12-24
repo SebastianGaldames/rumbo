@@ -11,7 +11,7 @@ use super::github::{str_of, time_of};
 use super::{Forge, ForgeError};
 
 /// How many runs the list has.
-const LIMIT: &str = "40";
+const LIMIT: &str = "100";
 /// Lines of a failed job's log worth reading.
 const LOG_LINES: usize = 60;
 

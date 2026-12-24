@@ -39,7 +39,11 @@ icon_assets!(
         RotateCw,
         CloudDownload,
         CodeXml,
-        List
+        List,
+        Table2,
+        GitBranch,
+        CirclePlay,
+        Sparkles
     ]
 );
 
@@ -90,6 +94,10 @@ impl AssetSource for AppAssets {
 
 /// Icons of the extra set, by use.
 pub const LIST: IconName = IconName::List;
+pub const TABLE: IconName = IconName::Table2;
+pub const BRANCH: IconName = IconName::GitBranch;
+pub const RUNS: IconName = IconName::CirclePlay;
+pub const SUGGEST: IconName = IconName::Sparkles;
 pub const LOCAL: IconName = IconName::Laptop;
 pub const REMOTE: IconName = IconName::Cloud;
 pub const TAG: IconName = IconName::Tag;

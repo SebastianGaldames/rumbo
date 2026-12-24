@@ -23,6 +23,8 @@ use crate::state::{i18n, now, t};
 
 /// Between looks at what is not over yet.
 const EVERY: Duration = Duration::from_secs(20);
+/// How many the left column shows.
+const LATEST: usize = 5;
 
 #[derive(Default)]
 pub enum RunsStatus {
@@ -53,6 +55,19 @@ pub struct Runs {
 }
 
 impl Runs {
+    /// Those of the chosen kind, once read, the newest first.
+    pub fn shown(&self) -> Option<Vec<Run>> {
+        let RunsStatus::Ready(list) = &self.status else {
+            return None;
+        };
+        let wanted = |r: &&Run| match self.show {
+            Show::All => true,
+            Show::Active => r.state.active(),
+            Show::Failed => r.state == RunState::Failed,
+        };
+        Some(list.iter().filter(wanted).cloned().collect())
+    }
+
     /// How many are not over.
     pub fn active(&self) -> usize {
         match &self.status {
@@ -69,13 +84,13 @@ impl RepoView {
         self.read_runs(cx);
     }
 
-    fn runs_seen(&self) -> bool {
-        self.open[Section::Actions as usize] || (self.panel_open && self.right == Right::Run)
+    fn runs_seen(&self, cx: &App) -> bool {
+        self.section_seen(Section::Actions, cx) || (self.panel_open && self.right == Right::Run)
     }
 
     /// Branches or tags changed on the remote: something probably started.
     pub(super) fn runs_moved(&mut self, cx: &mut Context<Self>) {
-        if self.runs_seen() {
+        if self.runs_seen(cx) {
             self.read_runs(cx);
         }
     }
@@ -145,7 +160,7 @@ impl RepoView {
                     if this.runs.generation != generation || !(active || this.runs.active() > 0) {
                         return false;
                     }
-                    if this.runs_seen() && cx.active_window().is_some() {
+                    if this.runs_seen(cx) && cx.active_window().is_some() {
                         this.read_runs(cx);
                         return false;
                     }
@@ -161,7 +176,7 @@ impl RepoView {
         .detach();
     }
 
-    fn open_run(&mut self, run: Run, cx: &mut Context<Self>) {
+    pub(super) fn open_run(&mut self, run: Run, cx: &mut Context<Self>) {
         let Some(forge) = self.prs.forge.clone() else {
             return;
         };
@@ -256,29 +271,8 @@ impl RepoView {
 
     // Rendering.
 
-    pub(super) fn render_runs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme();
-        let (muted_fg, danger) = (theme.muted_foreground, theme.danger);
-        let note = |text: String, color: Hsla| {
-            let place = v_flex().pl(px(28.0)).pr_3().pb_2().gap_1p5();
-            place.text_xs().text_color(color).child(text)
-        };
-        let command = |c: Option<String>| c.map(|c| command_box(c, cx));
-        let list = match &self.runs.status {
-            RunsStatus::Idle | RunsStatus::Loading => return vec![crate::skeletons::list(3)],
-            RunsStatus::Elsewhere => {
-                return vec![note(t(cx, "runs-elsewhere"), muted_fg).into_any_element()];
-            }
-            RunsStatus::Unavailable(u) => {
-                let (text, c) = unavailable_text(u, cx);
-                return vec![note(text, muted_fg).children(command(c)).into_any_element()];
-            }
-            RunsStatus::Failed(e) => {
-                let text = note(forge_problem_text(e, cx), danger);
-                return vec![text.children(command(command_of(e))).into_any_element()];
-            }
-            RunsStatus::Ready(list) => list.clone(),
-        };
+    /// All of them, those in progress or those that failed.
+    pub(super) fn run_filters(&self, cx: &mut Context<Self>) -> AnyElement {
         let show = self.runs.show;
         let pill = |id: &'static str, value: Show, cx: &mut Context<Self>| {
             Button::new(id)
@@ -291,23 +285,50 @@ impl RepoView {
                     cx.notify();
                 }))
         };
-        let mut out = vec![
-            h_flex()
-                .pl(px(24.0))
-                .pr_3()
-                .pb_1()
-                .gap_1()
-                .child(pill("runs-all", Show::All, cx))
-                .child(pill("runs-active", Show::Active, cx))
-                .child(pill("runs-failed", Show::Failed, cx))
-                .into_any_element(),
-        ];
-        let wanted = |r: &&Run| match show {
-            Show::All => true,
-            Show::Active => r.state.active(),
-            Show::Failed => r.state == RunState::Failed,
+        h_flex()
+            .pl(px(24.0))
+            .pr_3()
+            .pb_1()
+            .gap_1()
+            .child(pill("runs-all", Show::All, cx))
+            .child(pill("runs-active", Show::Active, cx))
+            .child(pill("runs-failed", Show::Failed, cx))
+            .into_any_element()
+    }
+
+    /// The one in the right panel.
+    pub(super) fn run_shown(&self, id: u64, cx: &App) -> bool {
+        self.panel_open
+            && self.right == Right::Run
+            && self.run_panel.read(cx).run().is_some_and(|r| r.id == id)
+    }
+
+    pub(super) fn render_runs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        let (muted_fg, danger) = (theme.muted_foreground, theme.danger);
+        let note = |text: String, color: Hsla| {
+            let place = v_flex().pl(px(28.0)).pr_3().pb_2().gap_1p5();
+            place.text_xs().text_color(color).child(text)
         };
-        let shown: Vec<&Run> = list.iter().filter(wanted).collect();
+        let command = |c: Option<String>| c.map(|c| command_box(c, cx));
+        match &self.runs.status {
+            RunsStatus::Idle | RunsStatus::Loading => return vec![crate::skeletons::list(3)],
+            RunsStatus::Elsewhere => {
+                return vec![note(t(cx, "runs-elsewhere"), muted_fg).into_any_element()];
+            }
+            RunsStatus::Unavailable(u) => {
+                let (text, c) = unavailable_text(u, cx);
+                return vec![note(text, muted_fg).children(command(c)).into_any_element()];
+            }
+            RunsStatus::Failed(e) => {
+                let text = note(forge_problem_text(e, cx), danger);
+                return vec![text.children(command(command_of(e))).into_any_element()];
+            }
+            RunsStatus::Ready(_) => {}
+        };
+        let show = self.runs.show;
+        let mut out = vec![self.run_filters(cx)];
+        let shown = self.runs.shown().unwrap_or_default();
         if shown.is_empty() {
             let id = match show {
                 Show::All => "runs-none",
@@ -316,7 +337,11 @@ impl RepoView {
             };
             out.push(note(t(cx, id), muted_fg).into_any_element());
         }
-        out.extend(shown.into_iter().map(|r| self.run_row(r, cx)));
+        // The latest; the rest, in the table.
+        out.extend(shown.iter().take(LATEST).map(|r| self.run_row(r, cx)));
+        if shown.len() > LATEST {
+            out.push(self.see_more(Section::Actions, shown.len() - LATEST, cx));
+        }
         out
     }
 
@@ -324,13 +349,7 @@ impl RepoView {
         let theme = cx.theme();
         let (hover, muted_fg, active) =
             (theme.list_hover, theme.muted_foreground, theme.list_active);
-        let selected = self.panel_open
-            && self.right == Right::Run
-            && self
-                .run_panel
-                .read(cx)
-                .run()
-                .is_some_and(|r| r.id == run.id);
+        let selected = self.run_shown(run.id, cx);
         let (color, icon, id) = run_look(run.state, cx);
         let time = match run.state {
             RunState::Running => span(now().saturating_sub(run.started)),

@@ -76,7 +76,7 @@ impl RepoView {
     pub(super) fn remote_moved(&mut self, cx: &mut Context<Self>) {
         if matches!(self.prs.status, PrStatus::Ready(_)) {
             self.prs.old = true;
-            if self.open[Section::PullRequests as usize] {
+            if self.section_seen(Section::PullRequests, cx) {
                 self.ensure_prs(cx);
             }
         }
@@ -175,7 +175,7 @@ impl RepoView {
                     if this.prs.generation != generation || !running {
                         return false;
                     }
-                    let seen = this.open[Section::PullRequests as usize];
+                    let seen = this.section_seen(Section::PullRequests, cx);
                     if seen && cx.active_window().is_some() {
                         this.read_prs(cx);
                         return false;
@@ -211,6 +211,18 @@ impl RepoView {
             self.prs.filter = filter;
             self.load_prs(false, cx);
         }
+    }
+
+    /// A click on one: shows it, with the comment left half written there.
+    pub(super) fn click_pr(
+        &mut self,
+        pr: PullRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pr_panel
+            .update(cx, |p, cx| p.swap_comment(pr.number, window, cx));
+        self.open_pr(pr, cx)
     }
 
     /// Shows a pull request in the right panel.
@@ -331,7 +343,7 @@ impl RepoView {
                     let (text, command) = unavailable_text(&u, cx);
                     let title = t(cx, "pr-create-title");
                     let ok = t(cx, "ok");
-                    window.open_alert_dialog(cx, move |alert, _, cx| {
+                    crate::glass::open_alert(window, cx, move |alert, _, cx| {
                         let command = command.clone().map(|c| command_box(c, cx));
                         alert
                             .width(px(500.0))
@@ -592,6 +604,43 @@ impl RepoView {
 
     // Rendering.
 
+    /// Open ones or mine, once it is known where they are.
+    pub(super) fn pr_filters(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let show_filters = matches!(
+            self.prs.status,
+            PrStatus::Loading | PrStatus::Ready(_) | PrStatus::Failed(_)
+        ) && self.prs.forge.is_some();
+        show_filters.then(|| {
+            let filter = self.prs.filter;
+            let pill = |id: &'static str, label: String, value: Filter, cx: &mut Context<Self>| {
+                Button::new(id)
+                    .xsmall()
+                    .ghost()
+                    .selected(filter == value)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_pr_filter(value, cx)))
+            };
+            h_flex()
+                .pl(px(24.0))
+                .pr_3()
+                .pb_1()
+                .gap_1()
+                .child(pill(
+                    "pr-filter-open",
+                    t(cx, "pr-filter-open"),
+                    Filter::Open,
+                    cx,
+                ))
+                .child(pill(
+                    "pr-filter-mine",
+                    t(cx, "pr-filter-mine"),
+                    Filter::Mine,
+                    cx,
+                ))
+                .into_any_element()
+        })
+    }
+
     /// The section's content in the left column.
     pub(super) fn render_prs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
@@ -606,42 +655,7 @@ impl RepoView {
                 .child(text)
                 .into_any_element()
         };
-        let mut out = Vec::new();
-        let show_filters = matches!(
-            self.prs.status,
-            PrStatus::Loading | PrStatus::Ready(_) | PrStatus::Failed(_)
-        ) && self.prs.forge.is_some();
-        if show_filters {
-            let filter = self.prs.filter;
-            let pill = |id: &'static str, label: String, value: Filter, cx: &mut Context<Self>| {
-                Button::new(id)
-                    .xsmall()
-                    .ghost()
-                    .selected(filter == value)
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_pr_filter(value, cx)))
-            };
-            out.push(
-                h_flex()
-                    .pl(px(24.0))
-                    .pr_3()
-                    .pb_1()
-                    .gap_1()
-                    .child(pill(
-                        "pr-filter-open",
-                        t(cx, "pr-filter-open"),
-                        Filter::Open,
-                        cx,
-                    ))
-                    .child(pill(
-                        "pr-filter-mine",
-                        t(cx, "pr-filter-mine"),
-                        Filter::Mine,
-                        cx,
-                    ))
-                    .into_any_element(),
-            );
-        }
+        let mut out: Vec<AnyElement> = self.pr_filters(cx).into_iter().collect();
         match &self.prs.status {
             PrStatus::Idle | PrStatus::Loading => out.push(crate::skeletons::list(3)),
             PrStatus::Unavailable(u) => {
@@ -812,11 +826,9 @@ impl RepoView {
             .cursor_pointer()
             .when(selected, |d| d.bg(active))
             .hover(move |s| s.bg(hover))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.pr_panel
-                    .update(cx, |p, cx| p.swap_comment(show.number, window, cx));
-                this.open_pr(show.clone(), cx)
-            }))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.click_pr(show.clone(), window, cx)),
+            )
             .child(dot)
             .child(
                 v_flex()
