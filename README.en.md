@@ -6,7 +6,10 @@ A lightweight, open-source desktop client for Git™ that makes branches and cha
 
 > Status: first version (0.1). It opens repositories and folders of repositories (projects), draws the branch graph and shows commits and word-level diffs; it stages files or single blocks, commits and amends, and creates, switches, renames and deletes branches and tags, with a command palette (Ctrl/Cmd+K); it fetches, pulls and pushes through your own git setup (fetch every repository of a project at once), merges and rebases, resolves conflicts block by block (mine, theirs or both), keeps stashes, compares two branches and shows a file's history; it lists, shows, checks out, creates, comments on, approves, merges and closes GitHub pull requests and GitLab merge requests through your installed `gh` or `glab` (Rumbo never sees your tokens). Branch names sit in their own column next to the graph, marked as on this computer, on the remote or both; drag a branch onto another to merge, rebase or compare (always after asking), or onto the pull requests section to open one. Diffs can be enlarged, show the whole file, and uncommitted files can be edited and saved right there (line endings kept).
 
-![Rumbo showing the branch graph of a small repository](docs/screenshot.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png" />
+  <img src="docs/screenshot.png" alt="Rumbo showing the branch graph of a small repository and its uncommitted changes" />
+</picture>
 
 ## Goals
 - Simple branch view: straight lanes, fixed colors, only the branches you care about, and plain-language status ("3 commits ahead of main").
