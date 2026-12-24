@@ -12,11 +12,15 @@ pub const LANE_WIDTH: f32 = 16.0;
 pub const LEFT_PAD: f32 = 14.0;
 const NODE: f32 = 9.0;
 const LINE: f32 = 2.0;
-/// Opacity of lines and nodes of merged branches.
+/// Opacity of the lines between the commits of merged branches. The commit
+/// itself (picture, ring, line to its message) stays whole: faded, the
+/// pictures look broken.
 const DIM: f32 = 0.38;
 /// Opacity of the line from a node to its message: where it starts and
 /// where it reaches the message.
-const TRAIL: (f32, f32) = (1.0, 0.25);
+const TRAIL: (f32, f32) = (1.0, 0.2);
+/// How far that line goes past the column, into the gap before the message.
+const REACH: f32 = 5.0;
 /// Diameter of the author's circle on a commit node.
 pub const AVATAR: f32 = 18.0;
 
@@ -120,20 +124,17 @@ pub fn commit_cell(
     } = paint;
     // Merges keep their ring: the author is the one of the merged commits.
     let author = author.filter(|_| !merge);
-    let avatar_color = author
-        .as_ref()
-        .map(|a| a.color.opacity(if row.dimmed { DIM } else { 1.0 }));
+    let avatar_color = author.as_ref().map(|a| a.color);
     let fade = |slot: Slot, dim: bool| {
         let c = slot_color(slot, dark);
         if dim { c.opacity(DIM) } else { c }
     };
-    // Lines of a dimmed commit are dimmed; lines just passing by keep their
-    // own look unless they belong to a dimmed branch, which we cannot know
-    // here, so they stay full.
+    // A line looks the same from one commit down to the next.
+    let from_above = |l: usize| row.dimmed_lanes.contains(&l);
     let incoming: Vec<_> = row
         .incoming
         .iter()
-        .map(|&(l, s)| (l, fade(s, row.dimmed)))
+        .map(|&(l, s)| (l, fade(s, from_above(l))))
         .collect();
     let outgoing: Vec<_> = row
         .outgoing
@@ -143,9 +144,9 @@ pub fn commit_cell(
     let through: Vec<_> = row
         .through
         .iter()
-        .map(|&(l, s)| (l, fade(s, false)))
+        .map(|&(l, s)| (l, fade(s, from_above(l))))
         .collect();
-    let node_color = fade(row.slot, row.dimmed);
+    let node_color = fade(row.slot, false);
     let lane = row.lane;
     let lanes = canvas(
         |_, _, _| {},
@@ -170,7 +171,7 @@ pub fn commit_cell(
             }
             // A line from the node towards the message, in the branch's color,
             // fading out: tells which branch the row's message belongs to.
-            let end = bounds.origin.x + bounds.size.width;
+            let end = bounds.origin.x + bounds.size.width + px(REACH);
             if end > node.x {
                 let h = px(2.0);
                 window.paint_quad(fill(
@@ -238,14 +239,11 @@ pub fn commit_cell(
                     .justify_center()
                     .text_size(px(8.5))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(gpui_kit::white().opacity(if row.dimmed { 0.6 } else { 0.95 }))
+                    .text_color(gpui_kit::white().opacity(0.95))
                     .map(|d| match a.picture {
-                        Some(file) => d.overflow_hidden().child(
-                            img(file)
-                                .size(px(AVATAR))
-                                .rounded_full()
-                                .when(row.dimmed, |i| i.opacity(DIM)),
-                        ),
+                        Some(file) => d
+                            .overflow_hidden()
+                            .child(img(file).size(px(AVATAR)).rounded_full()),
                         None => d.child(a.initials),
                     })
                     .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx)),
@@ -258,7 +256,10 @@ pub fn fold_cell(first: &Row, width: f32, dark: bool) -> impl IntoElement + use<
     let through: Vec<_> = first
         .through
         .iter()
-        .map(|&(l, s)| (l, slot_color(s, dark)))
+        .map(|&(l, s)| {
+            let dim = first.dimmed_lanes.contains(&l);
+            (l, slot_color(s, dark).opacity(if dim { DIM } else { 1.0 }))
+        })
         .collect();
     let lane = first.lane;
     let color = slot_color(first.slot, dark).opacity(if first.dimmed { DIM } else { 1.0 });

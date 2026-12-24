@@ -155,6 +155,27 @@ pub struct Row {
     pub on_base: bool,
     /// The commit belongs to a branch already merged into the base.
     pub dimmed: bool,
+    /// Lanes whose line comes from above out of dimmed commits only: dimmed
+    /// all the way down to the next commit, whatever rows it passes.
+    pub dimmed_lanes: Vec<usize>,
+}
+
+/// Fills [`Row::dimmed_lanes`].
+fn dim_lanes(rows: &mut [Row]) {
+    let mut now: Vec<bool> = Vec::new();
+    for row in rows {
+        let above = row.incoming.iter().chain(&row.through);
+        let dim = |l: &usize| now.get(*l).copied().unwrap_or(false);
+        row.dimmed_lanes = above.map(|(l, _)| *l).filter(dim).collect();
+        for &(l, _) in &row.outgoing {
+            if now.len() <= l {
+                now.resize(l + 1, false);
+            }
+            // Joining a line that passes here: whole if either is.
+            let joins = row.through.iter().any(|(t, _)| *t == l);
+            now[l] = row.dimmed && (!joins || now[l]);
+        }
+    }
 }
 
 /// One line of the list on screen.
@@ -576,8 +597,10 @@ impl Graph {
                 outgoing,
                 on_base: on_base[ci],
                 dimmed,
+                dimmed_lanes: Vec::new(),
             });
         }
+        dim_lanes(&mut rows);
 
         let lanes_used = rows
             .iter()
@@ -807,6 +830,9 @@ mod tests {
         assert!(g.merged.contains("feature"));
         assert!(g.rows[1].dimmed && g.rows[2].dimmed);
         assert!(!g.rows[0].dimmed);
+        // Its line too, from its first commit down to where it started.
+        let dim: Vec<_> = g.rows.iter().map(|r| r.dimmed_lanes.clone()).collect();
+        assert_eq!(dim, [vec![], vec![], vec![1], vec![1], vec![]]);
     }
 
     #[test]
