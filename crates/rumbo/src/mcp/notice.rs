@@ -89,6 +89,26 @@ pub(super) fn split_link(line: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// What was done to a pull request, from a line such as `#4: close done`:
+/// its number, with the `#`, and the message.
+fn pr_change(line: &str) -> Option<(&str, &'static str)> {
+    let (number, verb) = line.strip_suffix(" done")?.split_once(": ")?;
+    let id = match verb {
+        "comment" => "ai-done-commented",
+        "edit" => "ai-done-edited",
+        "retarget" => "ai-done-retargeted",
+        "ready" => "ai-done-ready",
+        "draft" => "ai-done-draft",
+        "approve" => "ai-done-approved",
+        "request_changes" => "ai-done-changes",
+        "rerun" => "ai-done-rerun",
+        "close" => "ai-done-closed",
+        "reopen" => "ai-done-reopened",
+        _ => return None,
+    };
+    Some((number, id))
+}
+
 /// A line of the outcome in the person's language; what is not known, such
 /// as an error, is shown as it came.
 pub(super) fn words(line: &str, cx: &App) -> String {
@@ -108,6 +128,9 @@ pub(super) fn words(line: &str, cx: &App) -> String {
             ("base", base.to_string().into()),
         ];
         return ta(cx, "ai-done-merged", args);
+    }
+    if let Some((number, id)) = pr_change(line) {
+        return ta(cx, id, [("number", number.to_string().into())]);
     }
     for (start, id) in known {
         if let Some(rest) = line.strip_prefix(start) {
@@ -206,7 +229,13 @@ impl Render for Notice {
 
 #[cfg(test)]
 mod tests {
-    use super::split_link;
+    use super::{pr_change, split_link};
+
+    #[test]
+    fn what_was_done_to_a_pull_request() {
+        assert_eq!(pr_change("#4: close done"), Some(("#4", "ai-done-closed")));
+        assert_eq!(pr_change("#4: merged into develop"), None);
+    }
 
     #[test]
     fn the_address_apart() {

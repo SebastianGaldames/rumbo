@@ -161,3 +161,66 @@ fn merges_alone_only_where_chosen_and_never_into_main() {
     });
     assert!(!free(json!([41]), "merge", &own), "failed checks");
 }
+
+#[test]
+fn each_action_has_its_switch() {
+    let (f, repo, forge) = stack("switches");
+    let on = |step: AiStep| {
+        let mut s = Settings::default();
+        s.add_recent(repo.clone());
+        s.set_ai_step(Some(&repo), step, true);
+        s
+    };
+    let free = |step: AiStep, args: Value| {
+        let s = on(step);
+        plan_in(&repo, forge.clone(), &args, &s).unwrap().free(&s)
+    };
+    let one = |action: &str| {
+        json!({ "numbers": [41], "action": action, "text": "x",
+            "base": "other" })
+    };
+    let change = |v: Value| {
+        save(f.0.join("fake/gh/pr-view-41.json"), |pr| {
+            for (key, value) in v.as_object().unwrap() {
+                pr[key] = value.clone();
+            }
+        });
+    };
+    change(json!({ "statusCheckRollup": [], "reviewDecision": "" }));
+    for (action, step) in [
+        ("comment", AiStep::Comment),
+        ("edit", AiStep::Edit),
+        ("retarget", AiStep::Edit),
+        ("draft", AiStep::Edit),
+        ("ready", AiStep::Edit),
+        ("approve", AiStep::Review),
+        ("request_changes", AiStep::Review),
+        ("close", AiStep::Close),
+    ] {
+        for other in AiStep::ALL {
+            assert_eq!(
+                free(other, one(action)),
+                other == step,
+                "{action} {other:?}"
+            );
+        }
+    }
+    let mut args = one("retarget");
+    args["base"] = "main".into();
+    assert!(!free(AiStep::Edit, args), "into main");
+    let mut args = one("close");
+    args["delete_branch"] = true.into();
+    assert!(!free(AiStep::Close, args), "a branch not merged");
+    change(
+        json!({ "statusCheckRollup": [{ "__typename": "CheckRun", "name": "test",
+        "status": "COMPLETED", "conclusion": "FAILURE",
+        "detailsUrl": "https://github.com/example/demo/actions/runs/7/job/8" }] }),
+    );
+    assert!(!free(AiStep::Review, one("approve")), "failed checks");
+    assert!(free(AiStep::Rerun, one("rerun")));
+    change(json!({ "state": "CLOSED" }));
+    assert!(free(AiStep::Close, one("reopen")));
+    assert!(!free(AiStep::Delete, one("delete_branch")), "not merged");
+    change(json!({ "state": "MERGED" }));
+    assert!(free(AiStep::Delete, one("delete_branch")));
+}

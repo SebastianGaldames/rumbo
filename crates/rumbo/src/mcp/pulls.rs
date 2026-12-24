@@ -1,7 +1,7 @@
 //! The pull request tools: a short list or one in full, and changing them
 //! (merge several in order, close, comment, approve, edit, run the checks
-//! again). Everything that changes one is asked first, except merging where the
-//! person chose it (see [`Plan::free`]).
+//! again). Everything that changes one is asked first, except what the person
+//! set to automatic (see [`Plan::free`]).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -319,18 +319,40 @@ impl Plan {
         })
     }
 
-    /// Whether the person chose that this is done without asking: only
-    /// merges, never into the main branch, and never one whose checks failed
-    /// or that someone asked to change.
-    pub fn free(&self, settings: &Settings) -> bool {
-        let fine = |o: &One| {
-            let pr = &o.detail.pr;
-            matches!(o.change, Change::Merge(_))
-                && !matches!(pr.checks, Checks::Failing | Checks::Cancelled)
-                && pr.review != Review::ChangesRequested
-                && !is_main(&self.root, &o.base)
+    /// The switch that lets this be done without asking; `None` for what is
+    /// always asked: into the main branch, merging or approving one whose
+    /// checks failed, merging one that someone asked to change, and deleting
+    /// a branch that was not merged.
+    fn step(&self, o: &One) -> Option<AiStep> {
+        let pr = &o.detail.pr;
+        let sound = !matches!(pr.checks, Checks::Failing | Checks::Cancelled);
+        let (step, fine) = match &o.change {
+            Change::Merge(_) => {
+                let wanted = pr.review != Review::ChangesRequested;
+                let fine = sound && wanted && !is_main(&self.root, &o.base);
+                (AiStep::Merge, fine)
+            }
+            Change::DeleteBranch => (AiStep::Delete, pr.state == PrState::Merged),
+            Change::Rerun(_) => (AiStep::Rerun, true),
+            Change::Do(action) => match action {
+                Action::Comment(_) => (AiStep::Comment, true),
+                Action::Approve(_) => (AiStep::Review, sound),
+                Action::RequestChanges(_) => (AiStep::Review, true),
+                Action::Ready | Action::Draft | Action::Edit { .. } => (AiStep::Edit, true),
+                Action::Retarget(base) => (AiStep::Edit, !is_main(&self.root, base)),
+                Action::Close => (AiStep::Close, !self.delete),
+                Action::Reopen => (AiStep::Close, true),
+                Action::Merge { .. } => return None,
+            },
         };
-        automatic(&self.root, settings).contains(&AiStep::Merge) && self.list.iter().all(fine)
+        fine.then_some(step)
+    }
+
+    /// Whether the person chose that all of this is done without asking.
+    pub fn free(&self, settings: &Settings) -> bool {
+        let on = automatic(&self.root, settings);
+        let free = |o: &One| self.step(o).is_some_and(|s| on.contains(&s));
+        self.list.iter().all(free)
     }
 
     pub fn root(&self) -> &Path {
