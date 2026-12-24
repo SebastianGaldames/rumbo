@@ -193,6 +193,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
+
       - uses: actions/download-artifact@v5
         with:
           path: dist
@@ -233,11 +235,41 @@ jobs:
               print("No signed updates: no latest.json")
           PY
 
+      # latest.json carries the signatures: the files would only make the list
+      # of downloads longer.
       - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+        run: cd dist && rm -f *.sig && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      # Which file is for whom, above the list of changes.
+      - name: Download guide
+        run: sed "s/@VERSION@/${GITHUB_REF_NAME#v}/g" .github/release-downloads.md > guide.md
 
       - uses: softprops/action-gh-release@v2
+        id: draft
         with:
           draft: true
+          body_path: guide.md
           generate_release_notes: true
           files: dist/*
+
+      # What the list of files shows instead of their names.
+      - name: Say what each file is
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ steps.draft.outputs.id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE/assets" --paginate --jq '.[] | "\(.id) \(.name)"' |
+          while read -r id name; do
+            case "$name" in
+              *-setup.exe) label="Windows: installer (recommended)" ;;
+              *.msi) label="Windows: .msi for companies" ;;
+              *_arm64.dmg) label="Mac: Apple chip (M1 or newer)" ;;
+              *_x64.dmg) label="Mac: Intel chip" ;;
+              *.deb) label="Linux: Ubuntu, Debian, Mint (.deb)" ;;
+              *.rpm) label="Linux: Fedora, openSUSE (.rpm)" ;;
+              *.AppImage) label="Linux: any other (.AppImage)" ;;
+              SHA256SUMS.txt) label="Not needed: checksums" ;;
+              *) label="Not needed: for Rumbo's own updates ($name)" ;;
+            esac
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$id" -f label="$label" --silent
+          done
