@@ -79,7 +79,7 @@ fn parts(columns: &[Column], width: f32) -> Vec<Option<f32>> {
     let total: f32 = columns.iter().filter(|c| shows(c)).map(|c| c.1).sum();
     columns
         .iter()
-        .map(|c| shows(c).then(|| c.1 / total))
+        .map(|c| shows(c).then_some(c.1 / total))
         .collect()
 }
 
